@@ -13,10 +13,11 @@ from PySide6.QtGui import QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
-    QSlider, QStackedWidget, QVBoxLayout, QWidget,
+    QSlider, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from core import paths, player, store, sync as sync_mod
+from desktop import service_ui
 from desktop import themes
 from desktop import views as v
 
@@ -66,7 +67,7 @@ class MainWindow(QMainWindow):
         # --- Боковая панель ---
         self.sidebar = QFrame()
         self.sidebar.setObjectName("sidebar")
-        self.sidebar.setFixedWidth(230)
+        self.sidebar.setFixedWidth(248)
         sl = QVBoxLayout(self.sidebar)
         sl.setContentsMargins(14, 20, 14, 14)
         sl.setSpacing(5)
@@ -75,7 +76,9 @@ class MainWindow(QMainWindow):
         self.brand_rune.setObjectName("big")
         bt = QVBoxLayout()
         bt.addWidget(v.label("NOCTURNE", "brand"))
-        bt.addWidget(v.label("музыкальный ритуал · v" + paths.VERSION, "brandSub"))
+        sub = v.label("музыкальный ритуал · v" + paths.VERSION, "brandSub")
+        sub.setToolTip("Nocturne v" + paths.VERSION)
+        bt.addWidget(sub)
         brand.addWidget(self.brand_rune)
         brand.addLayout(bt)
         sl.addLayout(brand)
@@ -110,30 +113,36 @@ class MainWindow(QMainWindow):
         self.playerbar = QFrame()
         self.playerbar.setObjectName("playerbar")
         pl = QHBoxLayout(self.playerbar)
-        pl.setContentsMargins(16, 8, 16, 8)
-        pl.setSpacing(12)
+        pl.setContentsMargins(8, 8, 8, 8)
+        pl.setSpacing(6)
         self.cover = QLabel("✦")
         self.cover.setObjectName("big")
-        self.cover.setFixedWidth(44)
+        self.cover.setFixedWidth(30)
         self.cover.setAlignment(Qt.AlignCenter)
         pl.addWidget(self.cover)
         pt = QVBoxLayout()
+        pt.setContentsMargins(0, 0, 0, 0)
+        pt.setSpacing(1)
         self.now_title = v.label("Ничего не играет", "title")
         self.now_artist = v.label("Nocturne", "muted")
         pt.addWidget(self.now_title)
         pt.addWidget(self.now_artist)
         ptw = QWidget()
         ptw.setLayout(pt)
-        ptw.setFixedWidth(260)
-        pl.addWidget(ptw)
+        ptw.setMinimumWidth(70)
+        ptw.setMaximumWidth(260)
+        ptw.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        pl.addWidget(ptw, 1)
 
         self.btn_prev = QPushButton("⏮")
-        self.btn_prev.setObjectName("icon")
+        self.btn_prev.setObjectName("playerIcon")
         self.btn_play = QPushButton("▶")
         self.btn_play.setObjectName("play")
-        self.btn_play.setFixedWidth(46)
+        self.btn_play.setFixedWidth(40)
         self.btn_next = QPushButton("⏭")
-        self.btn_next.setObjectName("icon")
+        self.btn_next.setObjectName("playerIcon")
+        for b in (self.btn_prev, self.btn_next):
+            b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_prev.clicked.connect(self.play_prev)
         self.btn_next.clicked.connect(self.play_next)
         self.btn_play.clicked.connect(self.toggle_play)
@@ -142,19 +151,25 @@ class MainWindow(QMainWindow):
         pl.addWidget(self.btn_next)
 
         self.time_lbl = v.label("0:00 / 0:00", "muted")
-        self.time_lbl.setFixedWidth(96)
+        self.time_lbl.setFixedWidth(80)
+        self.time_lbl.setAlignment(Qt.AlignCenter)
         pl.addWidget(self.time_lbl)
         self.seek = QSlider(Qt.Horizontal)
         self.seek.setRange(0, 1000)
+        self.seek.setMinimumWidth(50)
+        self.seek.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.seek.sliderPressed.connect(lambda: setattr(self, "_seeking", True))
         self.seek.sliderReleased.connect(self._seek_done)
         pl.addWidget(self.seek, 1)
         self.cache_lbl = v.label("", "muted")
-        self.cache_lbl.setFixedWidth(48)
+        self.cache_lbl.setFixedWidth(30)
+        self.cache_lbl.setAlignment(Qt.AlignCenter)
         pl.addWidget(self.cache_lbl)
         self.vol = QSlider(Qt.Horizontal)
         self.vol.setRange(0, 100)
-        self.vol.setFixedWidth(90)
+        self.vol.setMinimumWidth(50)
+        self.vol.setMaximumWidth(90)
+        self.vol.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.vol.valueChanged.connect(lambda x: player.set_volume(x))
         pl.addWidget(self.vol)
         right.addWidget(self.playerbar)
@@ -176,6 +191,9 @@ class MainWindow(QMainWindow):
             sl.insertWidget(2 + i, b)
             self.nav_buttons[key] = b
         sl.insertStretch(2 + len(self.page_order), 1)
+        # Кастомные сервисы — в пустующей нижней части левой колонки
+        self.services = service_ui.ServiceManager(self)
+        sl.addWidget(self.services.create_panel())
 
         # --- Сигналы ---
         self.signals.play_tracks.connect(self.play_tracks)
@@ -183,6 +201,12 @@ class MainWindow(QMainWindow):
         self.signals.data_changed.connect(self.reload_all)
         self.signals.theme_changed.connect(self.apply_theme)
         self.signals.open_search.connect(lambda: self.select("search"))
+        self.signals.services_changed.connect(self._services_updated)
+        self.signals.service_states_changed.connect(self._services_updated)
+        self.signals.manage_services.connect(lambda: self.services.show_manage_dialog())
+        self.signals.add_service.connect(lambda: self.services.edit_service(None))
+        self.services.sig = self.signals
+        self.pages["settings"].service_state_fn = self.services.state_of
         self.bridge.data_changed.connect(self.reload_all)
         self.bridge.notify.connect(self.toast)
         self.bridge.theme_changed.connect(self.apply_theme)
@@ -221,6 +245,10 @@ class MainWindow(QMainWindow):
             b.style().polish(b)
         if hasattr(page, "reload"):
             page.reload()
+
+    def _services_updated(self):
+        if "settings" in self.pages:
+            self.pages["settings"].reload_services()
 
     def apply_theme(self):
         tid = store.load_prefs().get("theme", "gothic")
@@ -283,7 +311,18 @@ class MainWindow(QMainWindow):
             if dur > 0:
                 player.seek_abs(self.seek.value() / 1000.0 * dur)
 
+    def _adapt_playerbar(self):
+        """При узкой центральной области скрываем второстепенные элементы без наложений."""
+        w = self.playerbar.width()
+        self.cache_lbl.setVisible(w >= 460)
+        self.vol.setVisible(w >= 420)
+        self.time_lbl.setVisible(w >= 360)
+        self.btn_prev.setVisible(w >= 320)
+        self.btn_next.setVisible(w >= 320)
+        self.cover.setVisible(w >= 260)
+
     def tick(self):
+        self._adapt_playerbar()
         prev = player.read_status()
         prev_state = prev.get("state")
         was_active = prev_state in ("playing", "paused")
@@ -314,9 +353,12 @@ class MainWindow(QMainWindow):
             elif items:
                 # Конец очереди: фиксируем остановленное состояние.
                 self._manual_stop = True
-        self.now_title.setText(st.get("title") or "Ничего не играет")
-        self.now_artist.setText((st.get("artist") or "Nocturne") +
-                                ("  ·  пауза" if st.get("state") == "paused" else ""))
+        title_text = st.get("title") or "Ничего не играет"
+        artist_text = (st.get("artist") or "Nocturne") + ("  ·  пауза" if st.get("state") == "paused" else "")
+        for lbl, text in ((self.now_title, title_text), (self.now_artist, artist_text)):
+            fm = lbl.fontMetrics()
+            width = max(60, lbl.width())
+            lbl.setText(fm.elidedText(text, Qt.ElideRight, width))
         self.btn_play.setText("❚❚" if st.get("state") == "playing" else "▶")
         dur = max(0, int(st.get("dur") or 0))
         pos = max(0, int(st.get("pos") or 0))

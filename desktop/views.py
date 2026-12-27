@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import paths, player, store, sync as sync_mod
+from desktop import services as svc
 from desktop import themes
 from desktop.workers import DiscoverWorker, SyncWorker
 
@@ -23,6 +24,10 @@ class ViewSignals(QObject):
     notify = Signal(str)
     data_changed = Signal()
     theme_changed = Signal()
+    services_changed = Signal()
+    service_states_changed = Signal()
+    manage_services = Signal()
+    add_service = Signal()
 
 
 def fmt_time(sec):
@@ -715,6 +720,28 @@ class SettingsPage(BasePage):
         rl.addStretch(1)
         self.layout_.addLayout(rl)
 
+        self.layout_.addWidget(label("СЕРВИСЫ И СОЦСЕТИ", "gold"))
+        sc = card()
+        sv = QVBoxLayout(sc)
+        sv.addWidget(label(
+            "Иконки в левой колонке: ВК, Telegram, Discord, YouTube и свои ссылки. "
+            "Правый клик по иконке — редактировать, отметка входа или удалить.", "muted", True))
+        self.services_table = make_table(("Сервис", "Ссылка", "Сессия"))
+        self.services_table.setMaximumHeight(150)
+        sv.addWidget(self.services_table)
+        sb = QHBoxLayout()
+        b_add = QPushButton("+ Добавить сервис")
+        b_add.setObjectName("primary")
+        b_add.clicked.connect(lambda: self.sig.add_service.emit())
+        b_manage = QPushButton("Управлять списком…")
+        b_manage.clicked.connect(lambda: self.sig.manage_services.emit())
+        sb.addWidget(b_add)
+        sb.addWidget(b_manage)
+        sb.addStretch(1)
+        sv.addLayout(sb)
+        self.layout_.addWidget(sc)
+        self.service_state_fn = None
+
         form = QHBoxLayout()
         v1 = QVBoxLayout()
         v1.addWidget(label("ЛЮБИМЫЕ ЖАНРЫ (через запятую)", "gold"))
@@ -748,6 +775,16 @@ class SettingsPage(BasePage):
             c.setObjectName("cardHi" if tid == p.get("theme") else "card")
             c.style().unpolish(c)
             c.style().polish(c)
+        self.reload_services()
+
+    def reload_services(self):
+        self.services_table.setRowCount(0)
+        labels = {"offline": "нет сети", "idle": "не вошёл", "active": "вошёл"}
+        for it in svc.load_services():
+            state = self.service_state_fn(it) if self.service_state_fn else "idle"
+            r = row(self.services_table,
+                    (it.get("name", ""), it.get("url", ""), labels.get(state, "—")))
+            self.services_table.item(r, 0).setData(Qt.UserRole, it.get("id", ""))
 
     def set_theme(self, tid):
         store.save_prefs({"theme": tid})

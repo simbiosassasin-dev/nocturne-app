@@ -31,7 +31,32 @@ QFrame#cardHi {{
     border-radius: 10px;
 }}
 QLabel#brand {{ color: {t['gold']}; font-size: 20px; font-weight: 700; letter-spacing: 3px; }}
-QLabel#brandSub {{ color: {t['ash']}; font-size: 10px; letter-spacing: 1px; }}
+QLabel#brandSub {{ color: {t['ash']}; font-size: 9px; letter-spacing: 0px; }}
+QLabel#serviceOnline {{ color: {t['gold']}; font-size: 10px; }}
+QLabel#serviceOffline {{ color: {t['ash']}; font-size: 10px; }}
+QToolButton#serviceIcon {{
+    background: transparent; border: 1px solid transparent; border-radius: 10px;
+    padding: 2px;
+}}
+QToolButton#serviceIcon:hover {{
+    background: {t['panel2']}; border-color: {t['gold']};
+}}
+QToolButton#serviceAdd {{
+    background: {t['panel2']}; color: {t['gold']}; border: 1px solid {t['glow']};
+    border-radius: 6px; font-size: 16px; font-weight: 700; padding: 0px;
+}}
+QToolButton#serviceAdd:hover {{ border-color: {t['gold']}; background: {t['glow']}; }}
+QFrame#servicesPanel {{
+    background: {t['panel']}; border-top: 1px solid {t['glow']};
+}}
+QDockWidget#serviceBrowserDock {{
+    background: {t['panel']}; color: {t['bone']};
+    titlebar-close-icon: none;
+}}
+QDockWidget#serviceBrowserDock::title {{
+    background: {t['panel2']}; color: {t['gold']};
+    padding: 6px 10px; border-bottom: 1px solid {t['glow']};
+}}
 QLabel#section {{ color: {t['gold']}; font-size: 18px; font-weight: 700; letter-spacing: 1px; }}
 QLabel#muted {{ color: {t['ash']}; font-size: 12px; }}
 QLabel#gold {{ color: {t['gold']}; }}
@@ -65,6 +90,10 @@ QPushButton#play {{ background: {t['blood']}; border: 1px solid {t['gold']}; col
 QPushButton#icon {{
     background: transparent; border: 1px solid {t['glow']}; border-radius: 8px;
     padding: 6px 10px; min-width: 32px;
+}}
+QPushButton#playerIcon {{
+    background: transparent; border: 1px solid {t['glow']}; border-radius: 8px;
+    padding: 6px 7px; min-width: 28px; max-width: 34px;
 }}
 QLineEdit {{
     background: {t['panel2']}; color: {t['bone']};
