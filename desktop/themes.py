@@ -135,4 +135,49 @@ QProgressBar {{
 }}
 QProgressBar::chunk {{ background: {t['blood']}; border-radius: 5px; }}
 QToolTip {{ background: {t['panel2']}; color: {t['bone']}; border: 1px solid {t['gold']}; padding: 4px; }}
+QPushButton:checked {{ background: {t['glow']}; border-color: {t['gold']}; color: {t['gold']}; }}
+QLineEdit#nickEdit {{
+    background: transparent; border: none; padding: 0;
+    font-size: 22px; font-weight: 700; color: {t['bone']};
+}}
+QLineEdit#nickEdit:focus {{ border-bottom: 1px solid {t['gold']}; padding-bottom: 2px; }}
+QLineEdit#aboutEdit {{ background: transparent; border: none; padding: 0; color: {t['ash']}; font-size: 12px; }}
+QLineEdit#aboutEdit:focus {{ color: {t['bone']}; }}
+QComboBox {{
+    background: {t['panel2']}; color: {t['bone']};
+    border: 1px solid {t['glow']}; border-radius: 8px;
+    padding: 5px 12px; min-height: 20px;
+}}
+QComboBox:hover {{ border-color: {t['gold']}; }}
+QComboBox::drop-down {{ border: none; width: 24px; }}
+QComboBox::down-arrow {{ image: none; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 6px solid {t['gold']}; margin-right: 8px; }}
+QComboBox QAbstractItemView {{
+    background: {t['panel']}; color: {t['bone']};
+    border: 1px solid {t['glow']}; selection-background-color: {t['glow']};
+    selection-color: {t['bone']}; outline: 0;
+}}
+QTextEdit {{
+    background: {t['panel']}; color: {t['bone']};
+    border: 1px solid {t['glow']}; border-radius: 10px;
+    padding: 8px 10px; selection-background-color: {t['blood']};
+}}
+QTextEdit:focus {{ border-color: {t['gold']}; }}
+QScrollArea {{ background: transparent; border: none; }}
+QScrollArea > QWidget > QWidget {{ background: transparent; }}
+QFrame#postCard {{
+    background: {t['panel']}; border: 1px solid {t['glow']}; border-radius: 10px;
+}}
+QLabel#msgMine {{ background: {t['glow']}; color: {t['bone']}; border-radius: 10px; padding: 8px 12px; }}
+QLabel#msgTheirs {{ background: {t['panel2']}; color: {t['bone']}; border-radius: 10px; padding: 8px 12px; }}
+QPushButton#chip {{
+    background: {t['panel2']}; border: 1px solid {t['glow']}; border-radius: 12px;
+    padding: 3px 9px; font-size: 12px;
+}}
+QPushButton#chip:hover {{ border-color: {t['gold']}; }}
+QPushButton#friendBtn {{
+    background: transparent; border: 1px solid transparent;
+    border-radius: 8px; text-align: left; padding: 7px 10px;
+}}
+QPushButton#friendBtn:hover {{ background: {t['panel2']}; border-color: {t['glow']}; }}
+QLabel#wallHint {{ color: {t['ash']}; font-size: 11px; }}
 """

@@ -9,17 +9,60 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
 from PySide6.QtCore import Qt, QTimer, QSettings, Signal, QObject
-from PySide6.QtGui import QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QLinearGradient, QPainter, QPixmap, QShortcut
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
     QSlider, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from core import paths, player, store, sync as sync_mod
+from core import assets_registry, paths, player, store, sync as sync_mod
+from desktop import profile_ui
 from desktop import service_ui
 from desktop import themes
 from desktop import views as v
+
+
+class SidebarFrame(QFrame):
+    """Боковая панель с приглушённой подложкой Hollow Smile (18% + затухание)."""
+
+    def __init__(self):
+        super().__init__()
+        self._bg = None
+
+    def set_bg(self, pixmap):
+        self._bg = pixmap
+        self.update()
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        if self._bg is None or self._bg.isNull():
+            return
+        t = themes.theme(store.load_prefs().get("theme", "gothic"))
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        p.setClipRect(0, 0, self.width() - 1, self.height())
+        p.setOpacity(0.18)
+        pm = self._bg.scaled(self.size(), Qt.KeepAspectRatioByExpanding,
+                             Qt.SmoothTransformation)
+        p.drawPixmap((self.width() - pm.width()) // 2,
+                     (self.height() - pm.height()) // 2, pm)
+        p.setOpacity(1.0)
+        panel = QColor(t["panel"])
+        transparent = QColor(t["panel"])
+        transparent.setAlpha(0)
+        fade = 130
+        h = self.height()
+        if h > fade * 2:
+            top = QLinearGradient(0, 0, 0, fade)
+            top.setColorAt(0, panel)
+            top.setColorAt(1, transparent)
+            p.fillRect(0, 0, self.width(), fade, top)
+            bottom = QLinearGradient(0, h - fade, 0, h)
+            bottom.setColorAt(0, transparent)
+            bottom.setColorAt(1, panel)
+            p.fillRect(0, h - fade, self.width(), fade, bottom)
+        p.end()
 
 
 class Bridge(QObject):
@@ -65,7 +108,7 @@ class MainWindow(QMainWindow):
         main.setSpacing(0)
 
         # --- Боковая панель ---
-        self.sidebar = QFrame()
+        self.sidebar = SidebarFrame()
         self.sidebar.setObjectName("sidebar")
         self.sidebar.setFixedWidth(248)
         sl = QVBoxLayout(self.sidebar)
@@ -176,6 +219,8 @@ class MainWindow(QMainWindow):
         main.addLayout(right, 1)
 
         # --- Экраны ---
+        self._add_page("profile", "Профиль", "◉", profile_ui.ProfilePage(self.signals))
+        self._add_page("chat", "Чат", "✉", profile_ui.ChatPage(self.signals))
         self._add_page("search", "Поиск", "⌕", v.SearchPage(self.signals))
         self._add_page("queue", "Плеер", "▶", v.QueuePage(self.signals))
         self._add_page("history", "История", "◷", v.HistoryPage(self.signals))
@@ -205,6 +250,7 @@ class MainWindow(QMainWindow):
         self.signals.service_states_changed.connect(self._services_updated)
         self.signals.manage_services.connect(lambda: self.services.show_manage_dialog())
         self.signals.add_service.connect(lambda: self.services.edit_service(None))
+        self.signals.open_chat.connect(self._open_chat)
         self.services.sig = self.signals
         self.pages["settings"].service_state_fn = self.services.state_of
         self.bridge.data_changed.connect(self.reload_all)
@@ -250,12 +296,38 @@ class MainWindow(QMainWindow):
         if "settings" in self.pages:
             self.pages["settings"].reload_services()
 
+    def _open_chat(self, fid):
+        """Друг в колонке «Друзья» → диалог во вкладке «Чат»."""
+        self.select("chat")
+        page = self.pages.get("chat")
+        if page:
+            page.open_dialog(str(fid))
+
+    def _reload_sidebar_bg(self):
+        prefs = store.load_prefs()
+        kind = prefs.get("sidebarBg", "hollow")
+        path = None
+        if kind == "hollow":
+            path = assets_registry.sidebar_art_path()
+        elif kind == "custom":
+            path = str(prefs.get("sidebarBgPath") or "") or None
+        pm = None
+        if path and os.path.isfile(path):
+            loaded = QPixmap(path)
+            if not loaded.isNull():
+                pm = loaded
+        self.sidebar.set_bg(pm)
+
     def apply_theme(self):
         tid = store.load_prefs().get("theme", "gothic")
         self.setStyleSheet(themes.qss(tid))
         rune = store.load_prefs().get("rune") or "✦"
         self.brand_rune.setText(rune)
         self.cover.setText(rune)
+        self._reload_sidebar_bg()
+        for page in self.pages.values():
+            if hasattr(page, "refresh_theme"):
+                page.refresh_theme()
         if hasattr(self.pages["settings"], "reload"):
             self.pages["settings"].reload()
 

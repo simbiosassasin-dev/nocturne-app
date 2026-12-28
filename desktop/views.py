@@ -28,6 +28,7 @@ class ViewSignals(QObject):
     service_states_changed = Signal()
     manage_services = Signal()
     add_service = Signal()
+    open_chat = Signal(str)              # id друга → вкладка «Чат»
 
 
 def fmt_time(sec):
@@ -720,6 +721,19 @@ class SettingsPage(BasePage):
         rl.addStretch(1)
         self.layout_.addLayout(rl)
 
+        self.layout_.addWidget(label("ФОН БОКОВОЙ ПАНЕЛИ", "gold"))
+        sb = QHBoxLayout()
+        self.bg_buttons = {}
+        for key, text in (("hollow", "Hollow Smile"), ("custom", "Своя картинка…"), ("off", "Выкл")):
+            b = QPushButton(text)
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=False, k=key: self.set_sidebar_bg(k))
+            sb.addWidget(b)
+            self.bg_buttons[key] = b
+        self.bg_path = label("", "muted")
+        sb.addWidget(self.bg_path, 1)
+        self.layout_.addLayout(sb)
+
         self.layout_.addWidget(label("СЕРВИСЫ И СОЦСЕТИ", "gold"))
         sc = card()
         sv = QVBoxLayout(sc)
@@ -775,6 +789,12 @@ class SettingsPage(BasePage):
             c.setObjectName("cardHi" if tid == p.get("theme") else "card")
             c.style().unpolish(c)
             c.style().polish(c)
+        kind = p.get("sidebarBg", "hollow")
+        for key, b in self.bg_buttons.items():
+            b.setChecked(key == kind)
+        custom = str(p.get("sidebarBgPath") or "")
+        self.bg_path.setText(custom if (kind == "custom" and custom) else
+                             ("картинка не выбрана" if kind == "custom" else ""))
         self.reload_services()
 
     def reload_services(self):
@@ -794,6 +814,21 @@ class SettingsPage(BasePage):
     def set_rune(self, rune):
         store.save_prefs({"rune": rune})
         self.sig.notify.emit("Руна обновлена")
+
+    def set_sidebar_bg(self, kind):
+        if kind == "custom":
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Картинка фона боковой панели", os.path.expanduser("~"),
+                "Изображения (*.png *.jpg *.jpeg *.webp *.bmp)")
+            if not path:
+                self.reload()
+                return
+            store.save_prefs({"sidebarBg": "custom", "sidebarBgPath": path})
+        else:
+            store.save_prefs({"sidebarBg": kind, "sidebarBgPath": ""})
+        self.reload()
+        self.sig.theme_changed.emit()
+        self.sig.notify.emit("Фон боковой панели обновлён")
 
     def save(self):
         store.save_prefs({"favGenres": self.genres.text().strip(),

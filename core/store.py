@@ -394,6 +394,8 @@ DEFAULT_PREFS = {
     "favArtists": "",
     "queueLimit": 12,
     "volume": 100,
+    "sidebarBg": "hollow",               # hollow | custom | off
+    "sidebarBgPath": "",                 # путь своей картинки фона сайдбара
 }
 
 
@@ -403,6 +405,40 @@ def load_prefs():
 
 def save_prefs(prefs):
     save_json(paths.PREFS, {**load_prefs(), **prefs})
+
+
+# --- Профиль (обложка, аватар, рамка, стена, чаты) ---
+
+DEFAULT_PROFILE = {
+    "nick": "Избранное",
+    "status": "В сети",
+    "about": "",
+    "cover": {"kind": "gradient", "value": "blood"},
+    "avatar": {"kind": "sticker", "pack": "hollow_smile_solo", "id": "19_hollow_smile"},
+    "frame": "blood",
+    "posts": [],
+    "chats": {},
+}
+
+
+def load_profile():
+    data = load_json(paths.PROFILE, {})
+    if not isinstance(data, dict):
+        data = {}
+    out = copy.deepcopy(DEFAULT_PROFILE)
+    out.update(data)
+    for key in ("cover", "avatar"):
+        if not isinstance(out.get(key), dict):
+            out[key] = copy.deepcopy(DEFAULT_PROFILE[key])
+    if not isinstance(out.get("posts"), list):
+        out["posts"] = []
+    if not isinstance(out.get("chats"), dict):
+        out["chats"] = {}
+    return out
+
+
+def save_profile(data):
+    save_json(paths.PROFILE, data)
 
 
 def load_deleted():
