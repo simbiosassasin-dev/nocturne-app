@@ -62,6 +62,12 @@ def card(obj="card"):
     return f
 
 
+def current_theme():
+    """Палитра активной темы (для кастомной отрисовки виджетов)."""
+    from core.themes import theme
+    return theme(store.load_prefs().get("theme", "gothic"))
+
+
 def make_table(headers, stretch_col=1):
     t = QTableWidget(0, len(headers))
     t.setHorizontalHeaderLabels(headers)

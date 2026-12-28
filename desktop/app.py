@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import assets_registry, paths, player, store, sync as sync_mod
-from desktop import profile_ui
+from desktop import anim, chat_ui, profile_ui
 from desktop import service_ui
 from desktop import themes
 from desktop import views as v
@@ -220,7 +220,7 @@ class MainWindow(QMainWindow):
 
         # --- Экраны ---
         self._add_page("profile", "Профиль", "◉", profile_ui.ProfilePage(self.signals))
-        self._add_page("chat", "Чат", "✉", profile_ui.ChatPage(self.signals))
+        self._add_page("chat", "Чат", "✉", chat_ui.ChatPage(self.signals))
         self._add_page("search", "Поиск", "⌕", v.SearchPage(self.signals))
         self._add_page("queue", "Плеер", "▶", v.QueuePage(self.signals))
         self._add_page("history", "История", "◷", v.HistoryPage(self.signals))
@@ -283,12 +283,16 @@ class MainWindow(QMainWindow):
         page = self.pages.get(key)
         if not page:
             return
+        prev = self.stack.currentWidget()
         self.stack.setCurrentWidget(page)
         self.section_title.setText(page.title)
         for k, b in self.nav_buttons.items():
             b.setObjectName("navActive" if k == key else "nav")
             b.style().unpolish(b)
             b.style().polish(b)
+        if prev is not page:
+            # мягкое плавное появление страницы (170 мс, OutCubic)
+            anim.fade_in(page, 170)
         if hasattr(page, "reload"):
             page.reload()
 

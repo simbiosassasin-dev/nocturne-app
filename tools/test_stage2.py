@@ -82,7 +82,7 @@ def main():
     def step_chat_me_send():
         cp = w.pages["chat"]
         assert cp.fid == "me", f"open_chat не открыл диалог: {cp.fid}"
-        cp.input.setText("Заметка себе: купить пластинку")
+        cp.input_bar.input.setText("Заметка себе: купить пластинку")
         cp.send()
         QTimer.singleShot(500, lambda: shot("stage2_chat_self.png", step_chat_guide))
 
@@ -92,7 +92,7 @@ def main():
 
     def step_chat_guide_send():
         cp = w.pages["chat"]
-        cp.input.setText("Hollow Guide, ты здесь?")
+        cp.input_bar.input.setText("Hollow Guide, ты здесь?")
         cp.send()
         QTimer.singleShot(1700, lambda: shot("stage2_chat.png", step_sidebar_off))
 

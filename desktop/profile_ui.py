@@ -1,22 +1,27 @@
-"""Вкладки «Профиль» и «Чат»: VK-подобная обложка, аватар-стикер, рамки,
-стена с записями и реакциями-стикерами, колонка «Друзья» и личные сообщения.
+"""Вкладка «Профиль»: VK-подобная обложка, аватар-стикер, рамки, стена
+с записями и реакциями-стикерами, колонка «Друзья».
 
-Всё состояние живёт локально в ~/.local/share/nocturne/profile.json.
+Чат живёт отдельно в desktop/chat_ui.py, аватар — в desktop/avatar_ui.py,
+выбор стикеров — в desktop/sticker_ui.py. Всё состояние локально
+в ~/.local/share/nocturne/profile.json.
 """
 import os
 import time
 import uuid
 
-from PySide6.QtCore import Qt, QPointF, QRectF, QSize, QTimer
+from PySide6.QtCore import Qt, QPointF, QRectF, QSize
 from PySide6.QtGui import (QColor, QIcon, QLinearGradient, QPainter, QPainterPath,
-                           QPen, QPolygonF, QPixmap)
-from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
-                               QListView, QListWidget, QListWidgetItem, QMenu,
-                               QPushButton, QScrollArea, QSlider, QTextEdit,
-                               QVBoxLayout, QWidget, QFileDialog)
+                           QPen, QPixmap)
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel,
+                               QLineEdit, QMenu, QPushButton, QScrollArea,
+                               QSlider, QTextEdit, QVBoxLayout, QWidget)
 
 from core import assets_registry as ar
 from core import player, store
+from desktop import anim
+from desktop.avatar_ui import Avatar, FRAMES
+from desktop.contacts import FRIENDS
+from desktop.sticker_ui import StickerPicker
 from desktop.views import BasePage, card, fmt_date, label
 
 # --- Константы ---
@@ -28,26 +33,7 @@ COVER_GRADIENTS = {
     "velvet": ("Бархатная ночь", ("#241230", "#432456", "#160D1C")),
 }
 
-FRAMES = {
-    "blood": "Кровавая луна",
-    "gothic": "Готика",
-    "neon": "Неон",
-    "none": "Без рамки",
-}
-
 STATUSES = ["В сети", "Слушает ритуал", "В игре: Hollow Smile"]
-
-FRIENDS = [
-    {"id": "me", "name": "Избранное / Я", "state": "online", "note": "В сети"},
-    {"id": "guide", "name": "Hollow Guide", "state": "game", "note": "В игре: Hollow Smile"},
-]
-
-GUIDE_STICKERS = [
-    ("hollow_smile_solo", "01_privet"),
-    ("hollow_smile_solo", "16_ulybnis"),
-    ("hollow_smile_solo", "19_hollow_smile"),
-    ("hollow_smile_duo", "01_nu_privet"),
-]
 
 
 def _theme():
@@ -119,140 +105,6 @@ class Cover(QWidget):
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(r, 14, 14)
         p.end()
-
-
-# --- Аватар с рамкой ---
-
-class Avatar(QWidget):
-    SIZE = 136
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(self.SIZE, self.SIZE)
-        self.spec = {"kind": "sticker", "pack": "hollow_smile_solo", "id": "19_hollow_smile"}
-        self.frame = "blood"
-        self._pm_path = None
-        self._pm = None
-
-    def set_spec(self, spec):
-        self.spec = dict(spec or {})
-        path = self._spec_path()
-        if path != self._pm_path:
-            self._pm_path = path
-            pm = QPixmap(path) if path else QPixmap()
-            self._pm = pm if not pm.isNull() else None
-        self.update()
-
-    def set_frame(self, frame):
-        self.frame = frame if frame in FRAMES else "none"
-        self.update()
-
-    def _spec_path(self):
-        if self.spec.get("kind") == "image":
-            return str(self.spec.get("path") or "") or None
-        return ar.sticker_path(str(self.spec.get("pack") or ""),
-                               str(self.spec.get("id") or ""))
-
-    def paintEvent(self, ev):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-        w = self.SIZE
-        inset = 8.0
-        img_r = QRectF(inset, inset, w - 2 * inset, w - 2 * inset)
-        ring_r = QRectF(4, 4, w - 8, w - 8)
-        # картинка со скруглением
-        clip = QPainterPath()
-        clip.addRoundedRect(img_r, 18, 18)
-        p.save()
-        p.setClipPath(clip)
-        if self._pm is not None:
-            scaled = self._pm.scaled(int(img_r.width()), int(img_r.height()),
-                                     Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            x = img_r.x() + (img_r.width() - scaled.width()) / 2
-            y = img_r.y() + (img_r.height() - scaled.height()) / 2
-            p.drawPixmap(int(x), int(y), scaled)
-        else:
-            p.fillPath(clip, QColor("#27181D"))
-        p.restore()
-
-        t = _theme()
-        if self.frame == "blood":
-            p.setPen(QPen(QColor("#A63A4A"), 4))
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(ring_r, 24, 24)
-            # золотой полумесяц на верхней кромке
-            cres = QPainterPath()
-            cres.addEllipse(QRectF(w / 2 - 9, 4 - 9, 18, 18))
-            cres.addEllipse(QRectF(w / 2 - 4, 4 - 12, 18, 18))
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#D4B06A"))
-            p.drawPath(cres)
-        elif self.frame == "gothic":
-            p.setPen(QPen(QColor("#D4B06A"), 2))
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(ring_r, 24, 24)
-            p.setPen(QPen(QColor(t["glow"]), 1.5))
-            p.drawRoundedRect(ring_r.adjusted(4, 4, -4, -4), 20, 20)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#D4B06A"))
-            for cx, cy in ((w / 2, ring_r.top()), (w / 2, ring_r.bottom()),
-                           (ring_r.left(), w / 2), (ring_r.right(), w / 2)):
-                p.drawPolygon(QPolygonF([QPointF(cx, cy - 5), QPointF(cx + 5, cy),
-                                         QPointF(cx, cy + 5), QPointF(cx - 5, cy)]))
-        elif self.frame == "neon":
-            glow_c = QColor("#46E0FF")
-            glow_c.setAlpha(70)
-            p.setPen(QPen(glow_c, 9))
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(ring_r, 24, 24)
-            p.setPen(QPen(QColor("#46E0FF"), 3))
-            p.drawRoundedRect(ring_r, 24, 24)
-            p.setPen(QPen(QColor("#FF4DD8"), 3))
-            p.drawArc(ring_r, 35 * 16, 50 * 16)
-            p.drawArc(ring_r, 215 * 16, 50 * 16)
-        # "none" — без рамки
-        p.end()
-
-
-# --- Выбор стикера ---
-
-class StickerPicker(QDialog):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Стикер")
-        self.chosen = None
-        lay = QVBoxLayout(self)
-        lay.addWidget(label("Hollow Smile — 32 стикера", "gold"))
-        self.listw = QListWidget()
-        self.listw.setViewMode(QListView.IconMode)
-        self.listw.setIconSize(QSize(64, 64))
-        self.listw.setGridSize(QSize(92, 100))
-        self.listw.setResizeMode(QListView.Adjust)
-        self.listw.setMovement(QListView.Static)
-        self.listw.setWrapping(True)
-        for s in ar.all_stickers():
-            pm = QPixmap(s["path"]).scaled(64, 64, Qt.KeepAspectRatio,
-                                           Qt.SmoothTransformation)
-            item = QListWidgetItem(QIcon(pm), s["title"])
-            item.setData(Qt.UserRole, {"pack": s["pack"], "id": s["id"]})
-            item.setToolTip(f"{s['packName']} · {s['title']}")
-            item.setTextAlignment(Qt.AlignHCenter)
-            self.listw.addItem(item)
-        self.listw.itemClicked.connect(self._pick)
-        lay.addWidget(self.listw, 1)
-        self.resize(620, 520)
-
-    def _pick(self, item):
-        self.chosen = item.data(Qt.UserRole)
-        self.accept()
-
-    @staticmethod
-    def pick(parent=None):
-        dlg = StickerPicker(parent)
-        if dlg.exec() == QDialog.Accepted:
-            return dlg.chosen
-        return None
 
 
 # --- Профиль ---
@@ -512,7 +364,7 @@ class ProfilePage(BasePage):
     def attach_track(self):
         st = player.status()
         if not st.get("title"):
-            self.sig.notify.emit("Ничего не играет — прикреплять нечего")
+            self.sig.notify.emit("Сейчас ничего не играет")
             return
         self._post_track = {
             "title": st.get("title") or "",
@@ -564,6 +416,7 @@ class ProfilePage(BasePage):
         store.save_profile(self.profile)
         self.composer.clear()
         self.clear_attach()
+        self._anim_first = True
         self.render_feed()
         self.sig.notify.emit("Запись опубликована на стене")
 
@@ -610,8 +463,16 @@ class ProfilePage(BasePage):
             empty = label("На стене пока пусто — опубликуй первую запись", "muted")
             self.feed.insertWidget(0, empty)
             return
-        for post in posts:
-            self.feed.insertWidget(0, self.build_post(post))
+        animate = getattr(self, "_anim_first", False)
+        self._anim_first = False
+        first = None
+        for post in reversed(posts):        # новые записи — сверху
+            card_w = self.build_post(post)
+            self.feed.insertWidget(0, card_w)
+            if first is None:
+                first = card_w
+        if animate and first is not None:
+            anim.fade_in(first, 180)         # плавное появление новой записи
 
     def build_post(self, post):
         c = card("postCard")
@@ -623,7 +484,7 @@ class ProfilePage(BasePage):
         head.addStretch(1)
         if post.get("own", True):
             del_btn = QPushButton("✕ Удалить")
-            del_btn.setFixedWidth(90)
+            del_btn.setObjectName("delPost")
             del_btn.clicked.connect(lambda _=False, pid=post.get("id"):
                                     self.delete_post(pid))
             head.addWidget(del_btn)
@@ -697,205 +558,3 @@ class ProfilePage(BasePage):
     def refresh_theme(self):
         self.cover.update()
         self.avatar.update()
-
-
-# --- Чат ---
-
-class ChatPage(BasePage):
-    title = "Чат"
-
-    def __init__(self, sig):
-        super().__init__(sig)
-        self.header("Личные сообщения", "Локально · тест-контакты Hollow Smile")
-        self.fid = None
-        self._guide_idx = 0
-
-        body = QHBoxLayout()
-        left = QVBoxLayout()
-        self.dialogs = QListWidget()
-        self.dialogs.currentRowChanged.connect(self._row_changed)
-        for f in FRIENDS:
-            item = QListWidgetItem(f"●  {f['name']}")
-            item.setData(Qt.UserRole, f["id"])
-            item.setToolTip(f["note"])
-            self.dialogs.addItem(item)
-        left.addWidget(self.dialogs)
-        wleft = QWidget()
-        wleft.setLayout(left)
-        wleft.setFixedWidth(240)
-        body.addWidget(wleft)
-
-        right = QVBoxLayout()
-        self.thread_title = label("Выбери диалог слева", "section")
-        self.thread_status = label("", "muted")
-        right.addWidget(self.thread_title)
-        right.addWidget(self.thread_status)
-        self.thread_scroll = QScrollArea()
-        self.thread_scroll.setWidgetResizable(True)
-        self.thread_host = QWidget()
-        self.thread_vbox = QVBoxLayout(self.thread_host)
-        self.thread_vbox.setContentsMargins(6, 8, 6, 8)
-        self.thread_vbox.setSpacing(10)
-        self.thread_vbox.addStretch(1)
-        self.thread_scroll.setWidget(self.thread_host)
-        right.addWidget(self.thread_scroll, 1)
-
-        inp = QHBoxLayout()
-        self.btn_sticker = QPushButton("✦ Стикер")
-        self.btn_sticker.clicked.connect(self.send_sticker)
-        inp.addWidget(self.btn_sticker)
-        self.input = QLineEdit()
-        self.input.setPlaceholderText("Сообщение… (Enter — отправить)")
-        self.input.returnPressed.connect(self.send)
-        inp.addWidget(self.input, 1)
-        send_btn = QPushButton("Отправить")
-        send_btn.setObjectName("primary")
-        send_btn.clicked.connect(self.send)
-        inp.addWidget(send_btn)
-        right.addLayout(inp)
-        body.addLayout(right, 1)
-        self.layout_.addLayout(body, 1)
-
-    # --- Диалоги ---
-
-    def _row_changed(self, row):
-        item = self.dialogs.item(row)
-        if item is None:
-            return
-        self.fid = item.data(Qt.UserRole)
-        self.render()
-
-    def open_dialog(self, fid):
-        for i in range(self.dialogs.count()):
-            if self.dialogs.item(i).data(Qt.UserRole) == fid:
-                if self.dialogs.currentRow() == i:
-                    self.render()
-                else:
-                    self.dialogs.setCurrentRow(i)
-                return
-        self.fid = fid
-        self.render()
-
-    def _friend(self, fid):
-        for f in FRIENDS:
-            if f["id"] == fid:
-                return f
-        return {"id": fid, "name": fid, "note": ""}
-
-    def _append(self, fid, msg):
-        pr = store.load_profile()
-        chats = pr.get("chats")
-        if not isinstance(chats, dict):
-            chats = {}
-        thread = chats.get(fid)
-        if not isinstance(thread, list):
-            thread = []
-        thread.append(msg)
-        chats[fid] = thread
-        pr["chats"] = chats
-        store.save_profile(pr)
-        if self.fid == fid:
-            self.render()
-
-    # --- Отправка ---
-
-    def send(self):
-        text = self.input.text().strip()
-        if not text or not self.fid:
-            return
-        self.input.clear()
-        self._append(self.fid, {
-            "id": uuid.uuid4().hex[:12],
-            "ts": int(time.time()),
-            "me": True,
-            "text": text[:1000],
-            "sticker": None,
-        })
-        if self.fid == "guide":
-            QTimer.singleShot(900, self._guide_reply)
-
-    def send_sticker(self):
-        if not self.fid:
-            self.sig.notify.emit("Сначала выбери диалог")
-            return
-        chosen = StickerPicker.pick(self)
-        if not chosen:
-            return
-        self._append(self.fid, {
-            "id": uuid.uuid4().hex[:12],
-            "ts": int(time.time()),
-            "me": True,
-            "text": "",
-            "sticker": chosen,
-        })
-        if self.fid == "guide":
-            QTimer.singleShot(900, self._guide_reply)
-
-    def _guide_reply(self):
-        pack, sid = GUIDE_STICKERS[self._guide_idx % len(GUIDE_STICKERS)]
-        self._guide_idx += 1
-        self._append("guide", {
-            "id": uuid.uuid4().hex[:12],
-            "ts": int(time.time()),
-            "me": False,
-            "text": "",
-            "sticker": {"pack": pack, "id": sid},
-        })
-
-    # --- Отрисовка ленты сообщений ---
-
-    def render(self):
-        while self.thread_vbox.count() > 1:
-            it = self.thread_vbox.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
-        if not self.fid:
-            return
-        friend = self._friend(self.fid)
-        self.thread_title.setText(str(friend.get("name") or self.fid))
-        self.thread_status.setText(str(friend.get("note") or ""))
-        pr = store.load_profile()
-        chats = pr.get("chats")
-        thread = (chats or {}).get(self.fid) or []
-        for m in thread:
-            if not isinstance(m, dict):
-                continue
-            self.thread_vbox.insertWidget(self.thread_vbox.count() - 1,
-                                          self.build_message(m))
-        bar = self.thread_scroll.verticalScrollBar()
-        QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
-
-    def build_message(self, m):
-        host = QWidget()
-        hl = QHBoxLayout(host)
-        hl.setContentsMargins(0, 0, 0, 0)
-        hl.setSpacing(0)
-        mine = bool(m.get("me"))
-        bubble = QWidget()
-        bl = QVBoxLayout(bubble)
-        bl.setContentsMargins(0, 0, 0, 0)
-        bl.setSpacing(2)
-        if m.get("sticker"):
-            path = ar.sticker_path(m["sticker"].get("pack"), m["sticker"].get("id"))
-            if path and os.path.isfile(path):
-                pm = QPixmap(path)
-                img = QLabel()
-                img.setPixmap(pm.scaledToHeight(132, Qt.SmoothTransformation))
-                bl.addWidget(img)
-        else:
-            txt = QLabel(str(m.get("text") or ""))
-            txt.setWordWrap(True)
-            txt.setMinimumWidth(170)
-            txt.setMaximumWidth(440)
-            txt.setObjectName("msgMine" if mine else "msgTheirs")
-            bl.addWidget(txt)
-        when = label(fmt_date(m.get("ts")), "wallHint")
-        when.setAlignment(Qt.AlignRight if mine else Qt.AlignLeft)
-        bl.addWidget(when)
-        if mine:
-            hl.addStretch(1)
-            hl.addWidget(bubble)
-        else:
-            hl.addWidget(bubble)
-            hl.addStretch(1)
-        return host

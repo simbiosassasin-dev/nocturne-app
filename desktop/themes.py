@@ -180,4 +180,30 @@ QPushButton#friendBtn {{
 }}
 QPushButton#friendBtn:hover {{ background: {t['panel2']}; border-color: {t['glow']}; }}
 QLabel#wallHint {{ color: {t['ash']}; font-size: 11px; }}
+QWidget#inputBar {{ background: transparent; border: none; }}
+QLineEdit#chatInput {{
+    background: transparent; color: {t['bone']};
+    border: 1px solid {t['glow']}; border-radius: 8px;
+    padding: 8px 12px; selection-background-color: {t['blood']};
+}}
+QLineEdit#chatInput:focus {{ border-color: {t['gold']}; }}
+QPushButton#stickerIcon {{
+    background: transparent; border: none; border-radius: 10px;
+    padding: 0; min-width: 36px; max-width: 36px;
+    min-height: 36px; max-height: 36px;
+}}
+QFrame#stickerPopover {{
+    background: {t['panel2']}; border: 1px solid {t['gold']};
+    border-radius: 12px;
+}}
+QPushButton#packTab {{
+    background: transparent; border: 1px solid {t['glow']}; border-radius: 8px;
+    padding: 5px 14px; font-size: 12px;
+}}
+QPushButton#packTab:hover {{ border-color: {t['gold']}; }}
+QPushButton#packTab:checked {{
+    background: {t['glow']}; border: 1px solid {t['gold']};
+    color: {t['gold']}; font-weight: 600;
+}}
+QPushButton#delPost {{ padding: 6px 14px; min-width: 100px; }}
 """
