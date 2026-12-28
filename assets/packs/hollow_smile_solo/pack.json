@@ -1,0 +1,113 @@
+{
+  "id": "hollow_smile_solo",
+  "name": "Hollow Smile · Соло",
+  "sheet": "Hollow Smile.png",
+  "grid": {
+    "cols": 4,
+    "rows": 5
+  },
+  "size": 256,
+  "count": 20,
+  "stickers": [
+    {
+      "id": "01_privet",
+      "file": "01_privet.png",
+      "title": "Привет!"
+    },
+    {
+      "id": "02_poka",
+      "file": "02_poka.png",
+      "title": "Пока!"
+    },
+    {
+      "id": "03_dobroye_utro",
+      "file": "03_dobroye_utro.png",
+      "title": "Доброе утро"
+    },
+    {
+      "id": "04_spokoynoy_nochi",
+      "file": "04_spokoynoy_nochi.png",
+      "title": "Спокойной ночи"
+    },
+    {
+      "id": "05_spasibo",
+      "file": "05_spasibo.png",
+      "title": "Спасибо!"
+    },
+    {
+      "id": "06_oy",
+      "file": "06_oy.png",
+      "title": "Ой…"
+    },
+    {
+      "id": "07_nu_ladno",
+      "file": "07_nu_ladno.png",
+      "title": "Ну ладно"
+    },
+    {
+      "id": "08_ya_tut",
+      "file": "08_ya_tut.png",
+      "title": "Я тут"
+    },
+    {
+      "id": "09_tss",
+      "file": "09_tss.png",
+      "title": "Тсс!"
+    },
+    {
+      "id": "10_obnimashki",
+      "file": "10_obnimashki.png",
+      "title": "Обнимашки"
+    },
+    {
+      "id": "11_hi_hi",
+      "file": "11_hi_hi.png",
+      "title": "Хи-хи"
+    },
+    {
+      "id": "12_ne_segodnya",
+      "file": "12_ne_segodnya.png",
+      "title": "Не сегодня"
+    },
+    {
+      "id": "13_gde_vykhod",
+      "file": "13_gde_vykhod.png",
+      "title": "Где выход?"
+    },
+    {
+      "id": "14_kofe_spasyot",
+      "file": "14_kofe_spasyot.png",
+      "title": "Кофе спасёт"
+    },
+    {
+      "id": "15_syurpriz",
+      "file": "15_syurpriz.png",
+      "title": "Сюрприз!"
+    },
+    {
+      "id": "16_ulybnis",
+      "file": "16_ulybnis.png",
+      "title": "Улыбнись!"
+    },
+    {
+      "id": "17_zhut",
+      "file": "17_zhut.png",
+      "title": "Жуть!"
+    },
+    {
+      "id": "18_igraem",
+      "file": "18_igraem.png",
+      "title": "Играем?"
+    },
+    {
+      "id": "19_hollow_smile",
+      "file": "19_hollow_smile.png",
+      "title": "Hollow Smile"
+    },
+    {
+      "id": "20_eto_ya",
+      "file": "20_eto_ya.png",
+      "title": "Это я?"
+    }
+  ]
+}

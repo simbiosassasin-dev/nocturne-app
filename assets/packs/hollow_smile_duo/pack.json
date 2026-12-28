@@ -1,0 +1,73 @@
+{
+  "id": "hollow_smile_duo",
+  "name": "Hollow Smile · Дуо",
+  "sheet": "Hollow Smile 2.png",
+  "grid": {
+    "cols": 4,
+    "rows": 3
+  },
+  "size": 256,
+  "count": 12,
+  "stickers": [
+    {
+      "id": "01_nu_privet",
+      "file": "01_nu_privet.png",
+      "title": "Ну привет"
+    },
+    {
+      "id": "02_idi_syuda",
+      "file": "02_idi_syuda.png",
+      "title": "Иди сюда"
+    },
+    {
+      "id": "03_my_spravimsya",
+      "file": "03_my_spravimsya.png",
+      "title": "Мы справимся"
+    },
+    {
+      "id": "04_ty_opyat",
+      "file": "04_ty_opyat.png",
+      "title": "Ты опять?!"
+    },
+    {
+      "id": "05_derzhis_ryadom",
+      "file": "05_derzhis_ryadom.png",
+      "title": "Держись рядом"
+    },
+    {
+      "id": "06_ne_strashno",
+      "file": "06_ne_strashno.png",
+      "title": "Не страшно"
+    },
+    {
+      "id": "07_aga_konechno",
+      "file": "07_aga_konechno.png",
+      "title": "Ага, конечно"
+    },
+    {
+      "id": "08_poshli_domoy",
+      "file": "08_poshli_domoy.png",
+      "title": "Пошли домой"
+    },
+    {
+      "id": "09_tiho_tiho",
+      "file": "09_tiho_tiho.png",
+      "title": "Тихо-тихо…"
+    },
+    {
+      "id": "10_ya_zhe_govoril",
+      "file": "10_ya_zhe_govoril.png",
+      "title": "Я же говорил"
+    },
+    {
+      "id": "11_ne_otpushchu",
+      "file": "11_ne_otpushchu.png",
+      "title": "Не отпущу"
+    },
+    {
+      "id": "12_spokoynoy_nochi",
+      "file": "12_spokoynoy_nochi.png",
+      "title": "Спокойной ночи"
+    }
+  ]
+}
