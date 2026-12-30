@@ -230,4 +230,9 @@ QFrame#friendRow {{
 }}
 QFrame#friendRow:hover {{ background: {t['panel2']}; border: 1px solid {t['glow']}; }}
 QLabel#friendName {{ color: {t['bone']}; font-size: 12px; font-weight: 600; }}
+QFrame#colRow {{
+    background: {t['panel']}; border: 1px solid {t['glow']}; border-radius: 8px;
+}}
+QFrame#colRow:hover {{ background: {t['panel2']}; border-color: {t['gold']}; }}
+QWidget#rightCol {{ background: transparent; border: none; }}
 """

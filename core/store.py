@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import socket
 import time
 import uuid
@@ -407,10 +408,12 @@ def save_prefs(prefs):
     save_json(paths.PREFS, {**load_prefs(), **prefs})
 
 
-# --- Профиль (обложка, аватар, рамка, стена, чаты) ---
+# --- Профиль (обложка, аватар, рамка, стена, чаты, имя, музыка, группы) ---
 
 DEFAULT_PROFILE = {
     "nick": "Избранное",
+    "first_name": "",                    # Имя/Фамилия — Этап 6
+    "last_name": "",
     "status": "В сети",
     "about": "",
     "cover": {"kind": "gradient", "value": "blood"},
@@ -418,6 +421,8 @@ DEFAULT_PROFILE = {
     "frame": "blood",
     "posts": [],
     "chats": {},
+    "music": [],                         # личный плейлист профиля (Этап 6)
+    "groups": [],                        # локальные группы/блоги (Этап 6)
 }
 
 
@@ -434,11 +439,197 @@ def load_profile():
         out["posts"] = []
     if not isinstance(out.get("chats"), dict):
         out["chats"] = {}
+    # Этап 6: Имя/Фамилия, личная музыка, локальные группы
+    out["first_name"] = str(out.get("first_name") or "")
+    out["last_name"] = str(out.get("last_name") or "")
+    if not isinstance(out.get("music"), list):
+        out["music"] = []
+    else:
+        out["music"] = [norm_track(t) for t in out["music"] if isinstance(t, dict)]
+    groups = []
+    for g in out.get("groups") or []:
+        if not isinstance(g, dict) or not g.get("id"):
+            continue
+        if not isinstance(g.get("posts"), list):
+            g["posts"] = []
+        g["name"] = str(g.get("name") or "Группа")
+        g["desc"] = str(g.get("desc") or "")
+        g["avatar"] = str(g.get("avatar") or "")
+        g["posts"] = [p for p in g["posts"] if isinstance(p, dict)]
+        groups.append(g)
+    out["groups"] = groups
     return out
 
 
 def save_profile(data):
     save_json(paths.PROFILE, data)
+
+
+# --- Этап 6: личная музыка профиля ---
+
+MUSIC_EXTS = (".mp3", ".flac", ".ogg", ".wav")
+
+
+def profile_music_dir():
+    """Локальная папка личной музыки профиля (копии аудиофайлов)."""
+    return paths.PROFILE_MUSIC
+
+
+def _unique_path(directory, name):
+    """Путь вида name.ext / name (2).ext — без перезаписи существующего."""
+    base, ext = os.path.splitext(name)
+    cand = os.path.join(directory, name)
+    n = 1
+    while os.path.exists(cand):
+        n += 1
+        cand = os.path.join(directory, f"{base} ({n}){ext}")
+    return cand
+
+
+def profile_add_music(profile, files):
+    """Копирует аудиофайлы (.mp3/.flac/.ogg/.wav) в папку профиля
+    и дописывает их в profile['music']. Возвращает добавленные треки."""
+    import shutil
+    dest_dir = profile_music_dir()
+    try:
+        os.makedirs(dest_dir, exist_ok=True)
+    except Exception:
+        return []
+    music = profile.setdefault("music", [])
+    if not isinstance(music, list):
+        music = profile["music"] = []
+    have_names = {os.path.basename(str(t.get("url") or "")).lower()
+                  for t in music if isinstance(t, dict)}
+    added = []
+    for src in files or []:
+        src = str(src)
+        if not os.path.isfile(src):
+            continue
+        if os.path.splitext(src)[1].lower() not in MUSIC_EXTS:
+            continue
+        base = os.path.basename(src)
+        if base.lower() in have_names:       # уже добавлен — не дублируем
+            continue
+        try:
+            target = _unique_path(dest_dir, base)
+            shutil.copy2(src, target)
+        except Exception:
+            continue
+        stem = os.path.splitext(os.path.basename(target))[0]
+        artist, title = "", stem
+        if " - " in stem:                    # «Исполнитель - Название»
+            artist, title = (s.strip() for s in stem.split(" - ", 1))
+        t = norm_track({
+            "id": "pm_" + hashlib.sha1(target.encode("utf-8", "ignore")).hexdigest()[:14],
+            "title": title or stem,
+            "artist": artist,
+            "url": target,
+            "source": "Локальная папка",
+        })
+        music.append(t)
+        have_names.add(base.lower())
+        added.append(t)
+    return added
+
+
+def profile_music_alive(track):
+    """Доступность трека: локальный файл должен существовать,
+    http-ссылка считается доступной (проверяется при воспроизведении)."""
+    url = str((track or {}).get("url") or "")
+    if not url:
+        return False
+    if re.match(r"^https?://", url, re.I):
+        return True
+    return os.path.isfile(url)
+
+
+# --- Этап 6: локальные группы (блоги/сообщества) ---
+
+def profile_groups_dir():
+    return paths.PROFILE_GROUPS
+
+
+def profile_group_dir(gid):
+    return os.path.join(paths.PROFILE_GROUPS, str(gid))
+
+
+def profile_create_group(profile, name, desc="", avatar=""):
+    """Создаёт локальную группу в профиле; аватар копируется
+    в папку группы (profile_groups/<gid>/). Возвращает id."""
+    gid = "g_" + uuid.uuid4().hex[:10]
+    rec = {
+        "id": gid,
+        "name": str(name or "Новая группа")[:60],
+        "desc": str(desc or "")[:300],
+        "avatar": "",
+        "created": int(time.time()),
+        "posts": [],
+    }
+    if avatar and os.path.isfile(avatar):
+        try:
+            import shutil
+            dst_dir = profile_group_dir(gid)
+            os.makedirs(dst_dir, exist_ok=True)
+            rec["avatar"] = _copy_unique(dst_dir, avatar)
+        except Exception:
+            rec["avatar"] = ""
+    profile.setdefault("groups", []).insert(0, rec)
+    return gid
+
+
+def _copy_unique(dst_dir, src):
+    import shutil
+    target = _unique_path(dst_dir, os.path.basename(src))
+    shutil.copy2(src, target)
+    return target
+
+
+def profile_group(profile, gid):
+    for g in profile.get("groups") or []:
+        if str(g.get("id")) == str(gid):
+            return g
+    return None
+
+
+def profile_group_delete(profile, gid):
+    profile["groups"] = [g for g in profile.get("groups") or []
+                         if str(g.get("id")) != str(gid)]
+
+
+def profile_group_image(gid, src):
+    """Картинка записи блога — копия в папку группы."""
+    dst_dir = profile_group_dir(gid)
+    os.makedirs(dst_dir, exist_ok=True)
+    return _copy_unique(dst_dir, src)
+
+
+def profile_group_add_post(profile, gid, post):
+    g = profile_group(profile, gid)
+    if not g:
+        return None
+    g.setdefault("posts", []).insert(0, post)
+    return post
+
+
+def profile_group_edit_post(profile, gid, pid, changes):
+    g = profile_group(profile, gid)
+    if not g:
+        return False
+    for p in g.get("posts") or []:
+        if str(p.get("id")) == str(pid):
+            p.update(changes)
+            p["edited"] = int(time.time())
+            return True
+    return False
+
+
+def profile_group_delete_post(profile, gid, pid):
+    g = profile_group(profile, gid)
+    if not g:
+        return False
+    before = len(g.get("posts") or [])
+    g["posts"] = [p for p in g.get("posts") or [] if str(p.get("id")) != str(pid)]
+    return len(g["posts"]) != before
 
 
 def load_deleted():

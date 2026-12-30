@@ -26,6 +26,8 @@ cache-map.json
 deleted.json
 sync.json
 services.json
+profile_music/
+profile_groups/
 
 # --- Логи и временные файлы ---
 *.log

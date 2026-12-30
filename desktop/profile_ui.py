@@ -12,8 +12,9 @@ import uuid
 from PySide6.QtCore import Qt, QPointF, QRectF, QSize, Signal
 from PySide6.QtGui import (QColor, QIcon, QLinearGradient, QPainter, QPainterPath,
                            QPen, QPixmap)
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout,
-                               QLabel, QLineEdit, QMenu, QPushButton,
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+                               QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMenu, QPushButton,
                                QScrollArea, QSlider, QTextEdit, QVBoxLayout,
                                QWidget)
 
@@ -151,6 +152,172 @@ class FriendRow(QFrame):
         super().mousePressEvent(ev)
 
 
+# --- Этап 6: Имя/Фамилия, строки колонки, диалоги ---
+
+class NameDialog(QDialog):
+    """Редактирование Имени и Фамилии профиля."""
+
+    def __init__(self, first="", last="", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Имя и фамилия")
+        self.setMinimumWidth(380)
+        vl = QVBoxLayout(self)
+        vl.setSpacing(8)
+        vl.addWidget(label("ИМЯ", "gold"))
+        self.first = QLineEdit(str(first or ""))
+        self.first.setPlaceholderText("Например, Елена")
+        vl.addWidget(self.first)
+        vl.addWidget(label("ФАМИЛИЯ", "gold"))
+        self.last = QLineEdit(str(last or ""))
+        self.last.setPlaceholderText("Например, Морозова")
+        vl.addWidget(self.last)
+        vl.addWidget(label("Имя и фамилия отображаются в шапке профиля", "muted"))
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel,
+                              Qt.Horizontal, self)
+        bb.button(QDialogButtonBox.Ok).setText("Сохранить")
+        bb.button(QDialogButtonBox.Cancel).setText("Отмена")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        vl.addWidget(bb)
+
+
+class ColRow(QFrame):
+    """Строка правой колонки (Музыка/Группы): заголовок + подпись,
+    клик выполняет действие (воспроизведение / открытие группы)."""
+    clicked = Signal()
+
+    def __init__(self, title, sub="", parent=None):
+        super().__init__(parent)
+        self.setObjectName("colRow")
+        self.setCursor(Qt.PointingHandCursor)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 5, 8, 5)
+        lay.setSpacing(6)
+        tx = QVBoxLayout()
+        tx.setContentsMargins(0, 0, 0, 0)
+        tx.setSpacing(0)
+        t = QLabel(str(title))
+        t.setObjectName("friendName")
+        t.setWordWrap(True)              # длинный заголовок не расширяет колонку
+        tx.addWidget(t)
+        self.sub_lbl = QLabel(str(sub or ""))
+        self.sub_lbl.setObjectName("wallHint")
+        self.sub_lbl.setWordWrap(True)
+        tx.addWidget(self.sub_lbl)
+        lay.addLayout(tx, 1)
+
+    def set_sub(self, text):
+        self.sub_lbl.setText(str(text or ""))
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(ev)
+
+
+class MusicFullDialog(QDialog):
+    """Полный список личной музыки профиля: воспроизведение и удаление."""
+
+    def __init__(self, page, parent=None):
+        super().__init__(parent)
+        self.page = page
+        self.setWindowTitle("Личная музыка")
+        self.resize(540, 430)
+        vl = QVBoxLayout(self)
+        self.listw = QListWidget()
+        vl.addWidget(self.listw, 1)
+        self.hint = label("", "muted")
+        vl.addWidget(self.hint)
+        row = QHBoxLayout()
+        btn_play = QPushButton("▶ Играть")
+        btn_play.clicked.connect(self.play_selected)
+        btn_del = QPushButton("✕ Удалить")
+        btn_del.clicked.connect(self.remove_selected)
+        btn_close = QPushButton("Закрыть")
+        btn_close.clicked.connect(self.close)
+        row.addWidget(btn_play)
+        row.addWidget(btn_del)
+        row.addStretch(1)
+        row.addWidget(btn_close)
+        vl.addLayout(row)
+        self.listw.itemDoubleClicked.connect(lambda _=None: self.play_selected())
+        self.reload()
+
+    def reload(self):
+        self.listw.clear()
+        tracks = list(self.page.profile.get("music") or [])
+        for t in tracks:
+            name = str(t.get("title") or "Без названия")
+            if t.get("artist"):
+                name += " — " + str(t["artist"])
+            if not store.profile_music_alive(t):
+                name += "   ⚠ файл недоступен"
+            it = QListWidgetItem(name)
+            it.setData(Qt.UserRole, t)
+            self.listw.addItem(it)
+        self.hint.setText(
+            f"{len(tracks)} треков · двойной клик — воспроизведение"
+            if tracks else "Список пуст — добавь аудиофайлы в плашку «Музыка»")
+
+    def _selected(self):
+        it = self.listw.currentItem()
+        return it.data(Qt.UserRole) if it else None
+
+    def play_selected(self):
+        t = self._selected()
+        if t:
+            self.page.play_music(t)
+
+    def remove_selected(self):
+        t = self._selected()
+        if t:
+            self.page.remove_music(t)
+            self.reload()
+
+
+class GroupDialog(QDialog):
+    """Создание локальной группы: название, описание, опциональный аватар."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Новая группа")
+        self.setMinimumWidth(430)
+        self.avatar_path = ""
+        vl = QVBoxLayout(self)
+        vl.setSpacing(8)
+        vl.addWidget(label("НАЗВАНИЕ", "gold"))
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("Например, Ночной дневник")
+        vl.addWidget(self.name)
+        vl.addWidget(label("ОПИСАНИЕ", "gold"))
+        self.desc = QTextEdit()
+        self.desc.setPlaceholderText("Краткое описание сообщества…")
+        self.desc.setFixedHeight(72)
+        vl.addWidget(self.desc)
+        h = QHBoxLayout()
+        pick = QPushButton("Аватар…")
+        pick.clicked.connect(self.pick_avatar)
+        h.addWidget(pick)
+        self.avatar_lbl = label("аватар не выбран", "wallHint")
+        h.addWidget(self.avatar_lbl, 1)
+        vl.addLayout(h)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel,
+                              Qt.Horizontal, self)
+        bb.button(QDialogButtonBox.Ok).setText("Создать")
+        bb.button(QDialogButtonBox.Cancel).setText("Отмена")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        vl.addWidget(bb)
+
+    def pick_avatar(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Аватар группы", os.path.expanduser("~"),
+            "Изображения (*.png *.jpg *.jpeg *.webp *.bmp)")
+        if path:
+            self.avatar_path = path
+            self.avatar_lbl.setText(os.path.basename(path))
+
+
 # --- Профиль ---
 
 class ProfilePage(BasePage):
@@ -158,7 +325,8 @@ class ProfilePage(BasePage):
 
     def __init__(self, sig):
         super().__init__(sig)
-        self.header("Мой профиль", "Обложка · Аватар · Рамка · Стена · Друзья")
+        self.header("Мой профиль",
+                    "Имя · Обложка · Аватар · Рамка · Стена · Друзья · Музыка · Группы")
         self.profile = store.load_profile()
         self._post_sticker = None
         self._post_track = None
@@ -182,6 +350,17 @@ class ProfilePage(BasePage):
         self.nick.setPlaceholderText("Ник")
         self.nick.editingFinished.connect(self.save_nick)
         info.addWidget(self.nick)
+        # Имя/Фамилия (Этап 6): отображаются в шапке профиля
+        nrow = QHBoxLayout()
+        self.full_name = label("", "title")
+        nrow.addWidget(self.full_name)
+        self.btn_edit_name = QPushButton("✎ Имя")
+        self.btn_edit_name.setObjectName("chip")
+        self.btn_edit_name.setToolTip("Задать Имя и Фамилию")
+        self.btn_edit_name.clicked.connect(self.edit_name)
+        nrow.addWidget(self.btn_edit_name)
+        nrow.addStretch(1)
+        info.addLayout(nrow)
         mid = QHBoxLayout()
         self.status = QComboBox()
         self.status.addItems(STATUSES)
@@ -275,7 +454,9 @@ class ProfilePage(BasePage):
         left.addWidget(self.feed_scroll, 1)
         body.addLayout(left, 1)
 
-        # --- Друзья (компактная карточка вровень с блоком ввода поста) ---
+        # --- Правая колонка: Друзья, Музыка, Группы (Этап 6) ---
+        # Карточки объединены в один скроллируемый столбец: при открытии
+        # панели сервисов скрывается и возвращается целиком.
         fr = card()
         fl = QVBoxLayout(fr)
         fl.setSpacing(6)
@@ -296,18 +477,40 @@ class ProfilePage(BasePage):
                 row.activated.connect(self.sig.open_chat.emit)
                 fl.addWidget(row)
         fl.addStretch(1)
-        fl.addWidget(label("Клик по другу открывает диалог", "wallHint"))
-        fr.setFixedWidth(250)
+        fl.addWidget(label("Клик по другу открывает диалог", "wallHint", True))
         self._friends_card = fr
-        body.addWidget(fr, 0, Qt.AlignTop)   # по высоте контента, не на всю строку
+
+        self.right_col = QWidget()
+        self.right_col.setObjectName("rightCol")
+        col_scroll = QScrollArea()
+        col_scroll.setWidgetResizable(True)
+        col_scroll.setFrameShape(QScrollArea.NoFrame)
+        col_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # колонка 250 px
+        col_host = QWidget()
+        rc = QVBoxLayout(col_host)
+        rc.setContentsMargins(0, 0, 0, 0)
+        rc.setSpacing(12)
+        rc.addWidget(fr)                    # «Друзья» — сверху колонки
+        rc.addWidget(self._build_music_card())
+        rc.addWidget(self._build_groups_card())
+        rc.addStretch(1)
+        col_scroll.setWidget(col_host)
+        col_lay = QVBoxLayout(self.right_col)
+        col_lay.setContentsMargins(0, 0, 0, 0)
+        col_lay.setSpacing(0)
+        col_lay.addWidget(col_scroll, 1)
+        self.right_col.setFixedWidth(250)
+        body.addWidget(self.right_col)      # во всю высоту строки
         self.layout_.addLayout(body, 1)
+        self.update_name_label()
 
     def set_friends_visible(self, on):
-        """Правая колонка «Друзья»: временно скрывается, когда справа
-        открыта встроенная панель сервисов (чтобы не сжимать центр)."""
-        card_w = getattr(self, "_friends_card", None)
-        if card_w is not None:
-            card_w.setVisible(bool(on))
+        """Правая колонка (Друзья · Музыка · Группы): целиком скрывается,
+        когда справа открыта встроенная панель сервисов (чтобы не сжимать
+        центр дважды), и возвращается при закрытии панели."""
+        col = getattr(self, "right_col", None)
+        if col is not None:
+            col.setVisible(bool(on))
 
     def _friends_icon(self):
         """Векторная иконка раздела «Друзья» в заголовке колонки."""
@@ -344,6 +547,39 @@ class ProfilePage(BasePage):
         if text != self.profile.get("nick"):
             self.profile["nick"] = text
             store.save_profile(self.profile)
+
+    # --- Имя/Фамилия (Этап 6) ---
+
+    def update_name_label(self):
+        """Актуальные Имя и Фамилия в шапке профиля."""
+        first = str(self.profile.get("first_name") or "").strip()
+        last = str(self.profile.get("last_name") or "").strip()
+        full = (first + " " + last).strip()
+        self.full_name.setText(full or "Имя и фамилия не заданы")
+        self.full_name.setObjectName("title" if full else "muted")
+        self.full_name.style().unpolish(self.full_name)
+        self.full_name.style().polish(self.full_name)
+
+    def edit_name(self):
+        """Диалог редактирования Имени и Фамилии."""
+        dlg = NameDialog(self.profile.get("first_name"),
+                         self.profile.get("last_name"), self)
+        if dlg.exec():
+            self.set_name(dlg.first.text(), dlg.last.text())
+
+    def set_name(self, first, last):
+        """Сохранение Имени/Фамилии в локальный профиль и обновление шапки."""
+        first = str(first or "").strip()[:30]
+        last = str(last or "").strip()[:40]
+        if (first == str(self.profile.get("first_name") or "")
+                and last == str(self.profile.get("last_name") or "")):
+            return
+        self.profile["first_name"] = first
+        self.profile["last_name"] = last
+        store.save_profile(self.profile)
+        self.update_name_label()
+        self.sig.notify.emit("Имя и фамилия сохранены" if (first or last)
+                             else "Имя и фамилия очищены")
 
     def save_status(self, text):
         text = str(text or "").strip()[:60]
@@ -629,6 +865,153 @@ class ProfilePage(BasePage):
         vl.addLayout(rrow)
         return c
 
+    # --- Этап 6: плашки «МУЗЫКА» и «ГРУППЫ» правой колонки ---
+
+    def _build_music_card(self):
+        """Плашка «МУЗЫКА» — личный плейлист профиля."""
+        c = card()
+        ml = QVBoxLayout(c)
+        ml.setSpacing(6)
+        h = QHBoxLayout()
+        h.setSpacing(7)
+        h.addWidget(label("♫", "gold"))
+        h.addWidget(label("МУЗЫКА", "gold"))
+        h.addStretch(1)
+        add = QPushButton("+ Добавить")
+        add.setObjectName("chip")
+        add.setToolTip("Загрузить аудиофайлы (.mp3, .flac, .ogg, .wav) "
+                       "в личную музыку профиля")
+        add.clicked.connect(self.add_music)
+        h.addWidget(add)
+        ml.addLayout(h)
+        self.music_list = QVBoxLayout()
+        self.music_list.setSpacing(4)
+        ml.addLayout(self.music_list, 1)
+        self.music_hint = label("Пока пусто — добавь аудиофайлы", "wallHint", True)
+        ml.addWidget(self.music_hint)
+        self.music_more = QPushButton("Открыть полный список →")
+        self.music_more.setObjectName("nav")
+        self.music_more.clicked.connect(self.open_music_full)
+        ml.addWidget(self.music_more)
+        return c
+
+    def _build_groups_card(self):
+        """Плашка «ГРУППЫ» — локальные сообщества и блоги."""
+        c = card()
+        gl = QVBoxLayout(c)
+        gl.setSpacing(6)
+        h = QHBoxLayout()
+        h.setSpacing(7)
+        h.addWidget(label("◈", "gold"))
+        h.addWidget(label("ГРУППЫ", "gold"))
+        h.addStretch(1)
+        add = QPushButton("+ Создать")
+        add.setObjectName("chip")
+        add.setToolTip("Создать локальную группу: название, описание, аватар")
+        add.clicked.connect(self.create_group)
+        h.addWidget(add)
+        gl.addLayout(h)
+        self.groups_list = QVBoxLayout()
+        self.groups_list.setSpacing(4)
+        gl.addLayout(self.groups_list, 1)
+        self.groups_hint = label("Локальные сообщества: стена и записи", "wallHint", True)
+        gl.addWidget(self.groups_hint)
+        return c
+
+    def render_music(self):
+        """Компактный список треков профиля (первые 5, клик — плеер)."""
+        while self.music_list.count():
+            it = self.music_list.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        tracks = list(self.profile.get("music") or [])
+        for t in tracks[:5]:
+            alive = store.profile_music_alive(t)
+            title = str(t.get("title") or "Без названия")
+            if t.get("artist"):
+                title += " — " + str(t["artist"])
+            row_w = ColRow(title,
+                           "файл недоступен" if not alive else "локальный файл")
+            row_w.clicked.connect(lambda _=False, tt=t: self.play_music(tt))
+            self.music_list.addWidget(row_w)
+        self.music_hint.setText(
+            f"{len(tracks)} треков · клик — воспроизведение"
+            if tracks else "Пока пусто — добавь аудиофайлы")
+        self.music_more.setVisible(bool(tracks))
+
+    def add_music(self, files=None):
+        """+ Добавить: загрузка локальных аудиофайлов в личную музыку
+        (копируются в папку профиля profile_music/)."""
+        if files is None:
+            files, _ = QFileDialog.getOpenFileNames(
+                self, "Добавить в личную музыку", os.path.expanduser("~"),
+                "Аудиофайлы (*.mp3 *.flac *.ogg *.wav);;Все файлы (*)")
+        if not files:
+            return
+        added = store.profile_add_music(self.profile, files)
+        store.save_profile(self.profile)
+        self.render_music()
+        self.sig.notify.emit(
+            f"Добавлено в личную музыку: {len(added)}" if added
+            else "Ничего не добавлено (форматы: mp3, flac, ogg, wav)")
+
+    def play_music(self, track):
+        """Клик по треку — воспроизведение через нижний плеер приложения."""
+        if not store.profile_music_alive(track):
+            self.sig.notify.emit("Файл трека недоступен")
+            return
+        self.sig.play_tracks.emit([track], 0)
+
+    def remove_music(self, track):
+        key = str((track or {}).get("id") or "")
+        self.profile["music"] = [t for t in self.profile.get("music") or []
+                                 if str(t.get("id")) != key]
+        store.save_profile(self.profile)
+        self.render_music()
+        self.sig.notify.emit("Трек убран из личной музыки")
+
+    def open_music_full(self):
+        """Полный список личной музыки (отдельный диалог)."""
+        dlg = MusicFullDialog(self, self.window())
+        dlg.exec()
+
+    def render_groups(self):
+        """Список созданных групп в плашке (клик — страница блога)."""
+        while self.groups_list.count():
+            it = self.groups_list.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        groups = list(self.profile.get("groups") or [])
+        for g in groups[:5]:
+            sub = str(g.get("desc") or "").strip()
+            if not sub:
+                sub = f"записей: {len(g.get('posts') or [])}"
+            row_w = ColRow(str(g.get("name") or "Группа"), sub[:46])
+            row_w.setToolTip(str(g.get("desc") or "Открыть страницу группы"))
+            row_w.clicked.connect(
+                lambda _=False, gid=str(g.get("id")): self.sig.open_group.emit(gid))
+            self.groups_list.addWidget(row_w)
+        self.groups_hint.setText(
+            f"{len(groups)} групп · клик — открыть блог"
+            if groups else "Пока пусто — создай первую группу")
+
+    def create_group(self):
+        """+ Создать: диалог названия/описания/аватара → локальная группа."""
+        dlg = GroupDialog(self)
+        if not dlg.exec():
+            return
+        name = dlg.name.text().strip()
+        if not name:
+            self.sig.notify.emit("У группы должно быть название")
+            return
+        gid = store.profile_create_group(self.profile, name,
+                                         dlg.desc.toPlainText().strip(),
+                                         dlg.avatar_path)
+        store.save_profile(self.profile)
+        self.render_groups()
+        self.sig.notify.emit(f"Группа «{name}» создана")
+        self.sig.open_group.emit(gid)       # сразу открываем страницу блога
+
     # --- Перезагрузка ---
 
     def reload(self):
@@ -654,6 +1037,9 @@ class ProfilePage(BasePage):
             self.offset.setValue(int(self.profile["cover"].get("offset") or 0))
             self.offset.blockSignals(False)
         self.render_feed()
+        self.update_name_label()             # Этап 6: Имя/Фамилия в шапке
+        self.render_music()                  # Этап 6: плашка «Музыка»
+        self.render_groups()                 # Этап 6: плашка «Группы»
 
     def refresh_theme(self):
         self.cover.update()

@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import assets_registry, hub, paths, player, store, sync as sync_mod
-from desktop import anim, chat_ui, hub_ui, profile_ui
+from desktop import anim, chat_ui, group_ui, hub_ui, profile_ui
 from desktop import service_ui
 from desktop import sticker_ui
 from desktop import themes
@@ -260,6 +260,11 @@ class MainWindow(QMainWindow):
         self._add_page("settings", "Настройки", "✧", v.SettingsPage(self.signals))
         self._add_page("sync", "Синхронизация", "⇄", v.SyncPage(self.signals, self.manager))
 
+        # Страница группы (блог) — без пункта в меню: открывается кликом
+        # по плашке «ГРУППЫ» в правой колонке профиля (Этап 6)
+        self.pages["group"] = group_ui.GroupPage(self.signals)
+        self.stack.addWidget(self.pages["group"])
+
         for i, (key, title, mark, _) in enumerate(self.page_order):
             b = QPushButton(f"{mark}   {title}")
             b.setObjectName("nav")
@@ -290,6 +295,8 @@ class MainWindow(QMainWindow):
         self.signals.manage_services.connect(lambda: self.services.show_manage_dialog())
         self.signals.add_service.connect(lambda: self.services.edit_service(None))
         self.signals.open_chat.connect(self._open_chat)
+        self.signals.open_group.connect(self._open_group)
+        self.signals.open_profile.connect(lambda: self.select("profile"))
         self.services.sig = self.signals
         self.pages["settings"].service_state_fn = self.services.state_of
         self.bridge.data_changed.connect(self.reload_all)
@@ -325,8 +332,10 @@ class MainWindow(QMainWindow):
         prev = self.stack.currentWidget()
         self.stack.setCurrentWidget(page)
         self.section_title.setText(page.title)
+        # группа — подстраница профиля: подсветка остаётся на «Профиль»
+        nav_key = "profile" if key == "group" else key
         for k, b in self.nav_buttons.items():
-            b.setObjectName("navActive" if k == key else "nav")
+            b.setObjectName("navActive" if k == nav_key else "nav")
             b.style().unpolish(b)
             b.style().polish(b)
         if prev is not page:
@@ -345,6 +354,13 @@ class MainWindow(QMainWindow):
         page = self.pages.get("chat")
         if page:
             page.open_dialog(str(fid))
+
+    def _open_group(self, gid):
+        """Плашка группы в правой колонке → страница блога в центре."""
+        page = self.pages.get("group")
+        if page:
+            page.open_group(str(gid))
+            self.select("group")
 
     # --- Встроенная панель сервисов (правая колонка сплиттера) ---
 

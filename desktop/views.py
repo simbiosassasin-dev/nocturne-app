@@ -29,6 +29,8 @@ class ViewSignals(QObject):
     manage_services = Signal()
     add_service = Signal()
     open_chat = Signal(str)              # id друга → вкладка «Чат»
+    open_group = Signal(str)             # id группы → страница блога в центре
+    open_profile = Signal()              # назад из страницы группы
 
 
 def fmt_time(sec):
