@@ -9,7 +9,7 @@ from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFrame, QHBoxLayout,
+    QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout,
     QLabel, QLayout, QLineEdit, QMenu, QMessageBox, QPushButton, QSizePolicy,
     QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
@@ -311,32 +311,35 @@ def service_page_class():
     return _ServiceWebPage
 
 
-class ServiceBrowser(QDockWidget):
-    """Компактная встроенная веб-панель с постоянным профилем (куки/сессии на диске)."""
+class ServiceBrowser(QFrame):
+    """Встроенная правая панель браузера с постоянным профилем
+    (куки/сессии на диске).
+
+    Панель — крайняя колонка главного QSplitter (не плавающее окно):
+    ширину задаёт перетаскивание разделителя, по умолчанию скрыта.
+    Масштаб страниц — 0.8 по умолчанию, в шапке кнопки −/+ (vk.ru).
+    """
 
     page_activity = Signal()
+
+    ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.5, 1.5, 0.1
 
     def __init__(self, profile, manager, parent=None):
         from PySide6.QtWebEngineWidgets import QWebEngineView
 
-        super().__init__("Сервисы · Nocturne", parent)
+        super().__init__(parent)
         self.manager = manager
         self.profile = profile
         self._WebEnginePage = service_page_class()
         self._WebEngineView = QWebEngineView
-        self.setObjectName("serviceBrowserDock")
-        self.setAllowedAreas(Qt.RightDockWidgetArea | Qt.LeftDockWidgetArea)
-        self.setFeatures(QDockWidget.DockWidgetClosable | QDockWidget.DockWidgetMovable
-                         | QDockWidget.DockWidgetFloatable)
+        self.setObjectName("serviceBrowserPanel")
+        self.setWindowTitle("Сервисы · Nocturne")
+        self.setMinimumWidth(320)
         self.views = {}
         self.current_id = None
-        self._first_open = True
-        self._user_docked = False
-        self.topLevelChanged.connect(self._on_float_changed)
+        self._zoom = 0.8                   # десктопный vk.ru влезает целиком
 
-        root = QWidget(self)
-        self.setWidget(root)
-        vl = QVBoxLayout(root)
+        vl = QVBoxLayout(self)
         vl.setContentsMargins(8, 8, 8, 8)
         vl.setSpacing(6)
 
@@ -348,13 +351,28 @@ class ServiceBrowser(QDockWidget):
             b.setObjectName("icon")
             b.setFixedWidth(34)
             top.addWidget(b)
-        self.title_lbl = v.label("Сервис", "title")
+        self.title_lbl = v.label("Сервисы · Nocturne", "title")
         top.addWidget(self.title_lbl, 1)
+        # масштаб страницы: − / процент / + (сброс по клику на процент)
+        self.btn_zoom_out = QPushButton("−")
+        self.btn_zoom_out.setObjectName("icon")
+        self.btn_zoom_out.setToolTip("Уменьшить масштаб")
+        self.btn_zoom_in = QPushButton("+")
+        self.btn_zoom_in.setObjectName("icon")
+        self.btn_zoom_in.setToolTip("Увеличить масштаб")
+        self.zoom_lbl = QPushButton("80%")
+        self.zoom_lbl.setObjectName("icon")
+        self.zoom_lbl.setToolTip("Масштаб страницы (клик — сброс к 100%)")
+        self.zoom_lbl.setFixedWidth(48)
+        for b in (self.btn_zoom_out, self.zoom_lbl, self.btn_zoom_in):
+            b.setFixedHeight(28)
+            top.addWidget(b)
         self.btn_ext = QPushButton("↗")
         self.btn_ext.setObjectName("icon")
         self.btn_ext.setToolTip("Открыть в системном браузере")
         self.btn_close = QPushButton("✕")
         self.btn_close.setObjectName("icon")
+        self.btn_close.setToolTip("Закрыть панель сервисов")
         top.addWidget(self.btn_ext)
         top.addWidget(self.btn_close)
         vl.addLayout(top)
@@ -375,11 +393,29 @@ class ServiceBrowser(QDockWidget):
         self.btn_fwd.clicked.connect(self.go_forward)
         self.btn_reload.clicked.connect(self.reload_current)
         self.btn_ext.clicked.connect(self.open_external)
-        self.btn_close.clicked.connect(self.hide)
+        self.btn_close.clicked.connect(self.manager.mw.hide_service_panel)
+        self.btn_zoom_out.clicked.connect(lambda: self.zoom_rel(-self.ZOOM_STEP))
+        self.btn_zoom_in.clicked.connect(lambda: self.zoom_rel(self.ZOOM_STEP))
+        self.zoom_lbl.clicked.connect(lambda: self.zoom_set(1.0))
+        self._update_zoom_label()
 
-    def _on_float_changed(self, floating):
-        if not floating:
-            self._user_docked = True
+    # --- Масштаб страниц ---
+
+    def zoom_rel(self, delta):
+        self.zoom_set(self._zoom + float(delta))
+
+    def zoom_set(self, value):
+        """Масштаб для всех страниц панели (0.5 … 1.5, шаг 0.1)."""
+        value = round(max(self.ZOOM_MIN, min(self.ZOOM_MAX, float(value))), 2)
+        if abs(value - self._zoom) < 0.005:
+            return
+        self._zoom = value
+        for view in self.views.values():
+            view.setZoomFactor(self._zoom)
+        self._update_zoom_label()
+
+    def _update_zoom_label(self):
+        self.zoom_lbl.setText(f"{int(round(self._zoom * 100))}%")
 
     def _service(self, sid):
         for it in self.manager.items:
@@ -401,6 +437,7 @@ class ServiceBrowser(QDockWidget):
             view.loadFinished.connect(lambda _ok, k=sid: self._on_activity(k))
             view.titleChanged.connect(lambda _t, k=sid: self._on_activity(k))
             self.views[sid] = view
+            view.setZoomFactor(self._zoom)
             self.stack.addWidget(view)
 
             chip = QPushButton(service.get("name", sid)[:22])
@@ -411,16 +448,8 @@ class ServiceBrowser(QDockWidget):
             view.load(QUrl(service["url"]))
 
         self.show_service(sid)
-        if self._first_open:
-            # Плавающая панель не сжимает центральную область и нижнюю полосу плеера
-            self.setFloating(True)
-            self.resize(520, 720)
-            self._first_open = False
-        self.show()
-        self.raise_()
-        self.activateWindow()
-        if not self.isFloating() and not self._user_docked:
-            self.manager.mw.resizeDocks([self], [470], Qt.Horizontal)
+        # встроенная правая панель вместо плавающего окна
+        self.manager.mw.show_service_panel()
 
     def show_service(self, sid):
         view = self.views.get(sid)
@@ -691,7 +720,9 @@ class ServiceManager:
 
         self._browser = ServiceBrowser(profile, self, self.mw)
         self._browser.page_activity.connect(self._refresh_states)
-        self.mw.addDockWidget(Qt.RightDockWidgetArea, self._browser)
+        # крайняя правая колонка главного сплиттера, по умолчанию скрыта
+        self.mw.right_splitter.addWidget(self._browser)
+        self._browser.hide()
         return self._browser
 
     def _load_cookies_from_disk(self):

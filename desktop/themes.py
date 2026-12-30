@@ -49,13 +49,15 @@ QToolButton#serviceAdd:hover {{ border-color: {t['gold']}; background: {t['glow'
 QFrame#servicesPanel {{
     background: {t['panel']}; border-top: 1px solid {t['glow']};
 }}
-QDockWidget#serviceBrowserDock {{
+QFrame#serviceBrowserPanel {{
     background: {t['panel']}; color: {t['bone']};
-    titlebar-close-icon: none;
+    border-left: 1px solid {t['glow']};
 }}
-QDockWidget#serviceBrowserDock::title {{
-    background: {t['panel2']}; color: {t['gold']};
-    padding: 6px 10px; border-bottom: 1px solid {t['glow']};
+QSplitter#mainSplitter::handle {{
+    background: {t['glow']}; width: 2px;
+}}
+QSplitter#mainSplitter::handle:hover {{
+    background: {t['gold']}; width: 3px;
 }}
 QLabel#section {{ color: {t['gold']}; font-size: 18px; font-weight: 700; letter-spacing: 1px; }}
 QLabel#muted {{ color: {t['ash']}; font-size: 12px; }}

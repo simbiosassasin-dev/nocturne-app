@@ -15,7 +15,7 @@ from PySide6.QtGui import (QColor, QIcon, QKeySequence, QLinearGradient, QPainte
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
-    QSlider, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QSlider, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from core import assets_registry, hub, paths, player, store, sync as sync_mod
@@ -139,8 +139,10 @@ class MainWindow(QMainWindow):
         sl.addWidget(self.sync_badge)
         main.addWidget(self.sidebar)
 
-        # --- Правая область ---
-        right = QVBoxLayout()
+        # --- Правая область (станет центральной колонкой сплиттера) ---
+        self.center = QWidget()
+        self.center.setObjectName("centerPane")
+        right = QVBoxLayout(self.center)
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
         self.header = QFrame()
@@ -225,7 +227,18 @@ class MainWindow(QMainWindow):
         self.vol.valueChanged.connect(lambda x: player.set_volume(x))
         pl.addWidget(self.vol)
         right.addWidget(self.playerbar)
-        main.addLayout(right, 1)
+
+        # --- Главный сплиттер: центр | встроенная панель сервисов ---
+        # Крайняя правая колонка справа от центральной области; ширину
+        # можно менять перетаскиванием разделителя. Панель по умолчанию
+        # скрыта (показывается по иконке сервиса в левом нижнем меню).
+        self.right_splitter = QSplitter(Qt.Horizontal)
+        self.right_splitter.setObjectName("mainSplitter")
+        self.right_splitter.setChildrenCollapsible(False)
+        self.right_splitter.addWidget(self.center)
+        self.right_splitter.setStretchFactor(0, 1)
+        self.center.setMinimumWidth(360)
+        main.addWidget(self.right_splitter, 1)
 
         # --- Экраны ---
         self._add_page("profile", "Профиль", "◉", profile_ui.ProfilePage(self.signals))
@@ -323,6 +336,45 @@ class MainWindow(QMainWindow):
         page = self.pages.get("chat")
         if page:
             page.open_dialog(str(fid))
+
+    # --- Встроенная панель сервисов (правая колонка сплиттера) ---
+
+    def _service_panel_width(self):
+        """Комфортная стартовая ширина: ~48% ширины окна (45–50%),
+        но не меньше 700 px — чтобы десктопная версия vk.ru помещалась
+        без горизонтального скролла. Центр не сжимаем сильнее ~500 px."""
+        sw = self.right_splitter.width()
+        want = max(int(self.width() * 0.48), 700)
+        cap = sw - 500
+        if cap < 300:                      # узкое окно — не больше половины
+            cap = int(sw * 0.5)
+        return max(300, min(want, cap))
+
+    def show_service_panel(self):
+        """Открыть панель сервисов справа (вызывается ServiceBrowser.open)."""
+        browser = self.services._browser
+        page = self.pages.get("profile")
+        if page:
+            # правая колонка «Друзья» уступает место — центр не сжимается дважды
+            page.set_friends_visible(False)
+        if browser is None or browser.isVisible():
+            return
+        browser.show()
+        panel_w = self._service_panel_width()
+        sw = self.right_splitter.width()
+        self.right_splitter.setSizes([sw - panel_w, panel_w])
+        browser.raise_()
+
+    def hide_service_panel(self):
+        """Кнопка X в шапке панели: скрыть и вернуть ширину центру."""
+        browser = self.services._browser
+        if browser is not None:
+            browser.hide()
+            # центр снова занимает всю ширину сплиттера
+            self.right_splitter.setSizes([self.right_splitter.width(), 0])
+        page = self.pages.get("profile")
+        if page:
+            page.set_friends_visible(True)
 
     # --- HUB быстрого запуска ---
 

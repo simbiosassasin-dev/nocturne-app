@@ -298,8 +298,16 @@ class ProfilePage(BasePage):
         fl.addStretch(1)
         fl.addWidget(label("Клик по другу открывает диалог", "wallHint"))
         fr.setFixedWidth(250)
+        self._friends_card = fr
         body.addWidget(fr, 0, Qt.AlignTop)   # по высоте контента, не на всю строку
         self.layout_.addLayout(body, 1)
+
+    def set_friends_visible(self, on):
+        """Правая колонка «Друзья»: временно скрывается, когда справа
+        открыта встроенная панель сервисов (чтобы не сжимать центр)."""
+        card_w = getattr(self, "_friends_card", None)
+        if card_w is not None:
+            card_w.setVisible(bool(on))
 
     def _friends_icon(self):
         """Векторная иконка раздела «Друзья» в заголовке колонки."""
