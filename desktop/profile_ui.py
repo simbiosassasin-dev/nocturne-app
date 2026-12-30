@@ -158,7 +158,7 @@ class ProfilePage(BasePage):
 
     def __init__(self, sig):
         super().__init__(sig)
-        self.header("Мой профиль", "Обложка · аватар · рамка · стена · друзья")
+        self.header("Мой профиль", "Обложка · Аватар · Рамка · Стена · Друзья")
         self.profile = store.load_profile()
         self._post_sticker = None
         self._post_track = None
