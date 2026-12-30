@@ -5,6 +5,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 VENV="${NOCTURNE_VENV:-$HOME/.local/share/nocturne/venv}"
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" \
          "$HOME/.local/share/icons/hicolor/scalable/apps" \
+         "$HOME/.local/share/icons/hicolor/512x512/apps" \
+         "$HOME/.local/share/icons/hicolor/256x256/apps" \
          "$HOME/.local/share/nocturne"
 
 echo "== Nocturne: установка на ПК =="
@@ -23,6 +25,16 @@ sed -i "s|^Exec=nocturne$|Exec=$HOME/.local/bin/nocturne|" \
   "$HOME/.local/share/applications/nocturne.desktop"
 cp -f "$HERE/desktop/nocturne.svg" \
   "$HOME/.local/share/icons/hicolor/scalable/apps/nocturne.svg"
+# PNG-иконки Hollow Smile (док Wayland/меню приложений берут hicolor-размеры)
+if [ -f "$HERE/assets/icon.png" ]; then
+  cp -f "$HERE/assets/icon.png" \
+    "$HOME/.local/share/icons/hicolor/512x512/apps/nocturne.png"
+fi
+if [ -f "$HERE/assets/icon_256.png" ]; then
+  cp -f "$HERE/assets/icon_256.png" \
+    "$HOME/.local/share/icons/hicolor/256x256/apps/nocturne.png"
+fi
+gtk-update-icon-cache -f "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 
 # Перенос старых данных, если они ещё не импортированы

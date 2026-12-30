@@ -75,6 +75,15 @@ class Bridge(QObject):
 
 
 def app_icon():
+    """Иконка приложения: assets/icon.png (Hollow Smile, прозрачная маска),
+    в запасном варианте — старый SVG."""
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    for name in ("icon.png", "icon_256.png"):
+        png_path = os.path.join(root, "assets", name)
+        if os.path.exists(png_path):
+            pix = QPixmap(png_path)
+            if not pix.isNull():
+                return QIcon(pix)
     svg_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "nocturne.svg")
     if os.path.exists(svg_path):
         renderer = QSvgRenderer(svg_path)
