@@ -70,6 +70,8 @@ SYNC_CFG = p("sync.json")
 SERVICES = p("services.json")            # кастомные сервисы/соцсети (локально)
 SERVICE_ICONS = p("service_icons")       # нормализованные 36x36 иконки
 PROFILE = p("profile.json")              # профиль: обложка, аватар, рамка, стена, чаты
+HUB = p("hub.json")                      # HUB быстрого запуска: 5 слотов
+HUB_ICONS = p("hub_icons")               # свои картинки иконок HUB (копии)
 WEB_PROFILE = p("web_profile")           # постоянный профиль QWebEngine (куки/сессии)
 WEB_CACHE = p("web_cache")
 

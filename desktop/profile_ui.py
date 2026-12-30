@@ -9,20 +9,23 @@ import os
 import time
 import uuid
 
-from PySide6.QtCore import Qt, QPointF, QRectF, QSize
+from PySide6.QtCore import Qt, QPointF, QRectF, QSize, Signal
 from PySide6.QtGui import (QColor, QIcon, QLinearGradient, QPainter, QPainterPath,
                            QPen, QPixmap)
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel,
-                               QLineEdit, QMenu, QPushButton, QScrollArea,
-                               QSlider, QTextEdit, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout,
+                               QLabel, QLineEdit, QMenu, QPushButton,
+                               QScrollArea, QSlider, QTextEdit, QVBoxLayout,
+                               QWidget)
 
 from core import assets_registry as ar
 from core import player, store
 from desktop import anim
 from desktop.avatar_ui import Avatar, FRAMES
-from desktop.contacts import FRIENDS
-from desktop.sticker_ui import StickerPicker
-from desktop.views import BasePage, card, fmt_date, label
+from desktop.contacts import FRIENDS, friend_avatar
+from desktop.sticker_ui import EmojiPicker, StickerPicker, svg_icon
+from desktop.views import BasePage, card, current_theme, fmt_date, label
+
+FRIENDS_ICON = os.path.join(ar.ui_dir(), "icon_friends.svg")
 
 # --- Константы ---
 
@@ -107,6 +110,47 @@ class Cover(QWidget):
         p.end()
 
 
+# --- Строка друга ---
+
+class FriendRow(QFrame):
+    """Строка в колонке «Друзья»: мини-аватар с цветным индикатором
+    статуса (зелёный — в сети, золотой — в игре, серый — офлайн), имя
+    и заметка. Клик — открыть диалог во вкладке «Чат».
+    """
+    activated = Signal(str)
+
+    def __init__(self, f, parent=None):
+        super().__init__(parent)
+        self.setObjectName("friendRow")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Открыть диалог во вкладке «Чат»")
+        self._fid = str(f.get("id") or "")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(6, 5, 6, 5)
+        lay.setSpacing(8)
+        spec, frame = friend_avatar(self._fid)
+        av = Avatar(30)
+        av.set_spec(spec)
+        av.set_frame(frame)
+        av.set_dot(f.get("state"))
+        lay.addWidget(av)
+        tx = QVBoxLayout()
+        tx.setContentsMargins(0, 0, 0, 0)
+        tx.setSpacing(0)
+        name = QLabel(str(f.get("name") or self._fid))
+        name.setObjectName("friendName")
+        note = QLabel(str(f.get("note") or ""))
+        note.setObjectName("wallHint")
+        tx.addWidget(name)
+        tx.addWidget(note)
+        lay.addLayout(tx, 1)
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.LeftButton:
+            self.activated.emit(self._fid)
+        super().mousePressEvent(ev)
+
+
 # --- Профиль ---
 
 class ProfilePage(BasePage):
@@ -141,9 +185,17 @@ class ProfilePage(BasePage):
         mid = QHBoxLayout()
         self.status = QComboBox()
         self.status.addItems(STATUSES)
-        self.status.currentIndexChanged.connect(self.save_status)
+        self.status.setEditable(True)          # сюда вставляются эмодзи
+        self.status.setInsertPolicy(QComboBox.NoInsert)
+        self.status.currentTextChanged.connect(self.save_status)
         self.status.setMaximumWidth(240)
         mid.addWidget(self.status)
+        self.btn_status_emoji = QPushButton("☺")
+        self.btn_status_emoji.setObjectName("chip")
+        self.btn_status_emoji.setToolTip("Вставить эмодзи в статус")
+        self.btn_status_emoji.setFixedSize(34, 30)
+        self.btn_status_emoji.clicked.connect(self.status_emoji)
+        mid.addWidget(self.btn_status_emoji)
         self.about = QLineEdit()
         self.about.setObjectName("aboutEdit")
         self.about.setPlaceholderText("О себе — пару слов о своём ритуале…")
@@ -223,29 +275,52 @@ class ProfilePage(BasePage):
         left.addWidget(self.feed_scroll, 1)
         body.addLayout(left, 1)
 
-        # --- Друзья ---
+        # --- Друзья (компактная карточка вровень с блоком ввода поста) ---
         fr = card()
         fl = QVBoxLayout(fr)
         fl.setSpacing(6)
-        fl.addWidget(label("ДРУЗЬЯ", "gold"))
-        for sec, state in (("ОНЛАЙН", "online"), ("В ИГРЕ", "game"), ("ОФЛАЙН", "offline")):
-            fl.addWidget(label(sec, "muted"))
+        fh = QHBoxLayout()
+        fh.setSpacing(7)
+        fh.addWidget(self._friends_icon())
+        fh.addWidget(label("ДРУЗЬЯ", "gold"))
+        fh.addStretch(1)
+        fl.addLayout(fh)
+        for sec, state in (("ОНЛАЙН", "online"), ("В ИГРЕ", "game"),
+                           ("ОФЛАЙН", "offline")):
             members = [f for f in FRIENDS if f["state"] == state]
             if not members:
-                fl.addWidget(label("—", "muted"))
+                continue                  # пустая категория не показывается
+            fl.addWidget(label(sec, "muted"))
             for f in members:
-                b = QPushButton(f"●  {f['name']}\n{f['note']}")
-                b.setObjectName("friendBtn")
-                b.setToolTip("Открыть диалог во вкладке «Чат»")
-                b.clicked.connect(lambda _=False, fid=f["id"]: self.sig.open_chat.emit(fid))
-                fl.addWidget(b)
+                row = FriendRow(f)
+                row.activated.connect(self.sig.open_chat.emit)
+                fl.addWidget(row)
         fl.addStretch(1)
         fl.addWidget(label("Клик по другу открывает диалог", "wallHint"))
-        wfr = QWidget()
-        wfr.setLayout(fl)
-        wfr.setFixedWidth(250)
-        body.addWidget(wfr)
+        fr.setFixedWidth(250)
+        body.addWidget(fr, 0, Qt.AlignTop)   # по высоте контента, не на всю строку
         self.layout_.addLayout(body, 1)
+
+    def _friends_icon(self):
+        """Векторная иконка раздела «Друзья» в заголовке колонки."""
+        lbl = QLabel()
+        dpr = lbl.devicePixelRatioF()
+        pm = svg_icon(FRIENDS_ICON, current_theme()["gold"], 15, dpr)
+        pm = QPixmap(pm)
+        pm.setDevicePixelRatio(dpr)
+        lbl.setPixmap(pm)
+        lbl.setFixedSize(15, 15)
+        self._friends_lbl = lbl
+        return lbl
+
+    def _refresh_friends_icon(self):
+        lbl = getattr(self, "_friends_lbl", None)
+        if lbl is None:
+            return
+        dpr = lbl.devicePixelRatioF()
+        pm = QPixmap(svg_icon(FRIENDS_ICON, current_theme()["gold"], 15, dpr))
+        pm.setDevicePixelRatio(dpr)
+        lbl.setPixmap(pm)
 
         self.update_attach_preview()
         self.set_offset_visible(False)
@@ -262,11 +337,18 @@ class ProfilePage(BasePage):
             self.profile["nick"] = text
             store.save_profile(self.profile)
 
-    def save_status(self, idx):
-        text = STATUSES[max(0, min(idx, len(STATUSES) - 1))]
-        if text != self.profile.get("status"):
+    def save_status(self, text):
+        text = str(text or "").strip()[:60]
+        if text and text != self.profile.get("status"):
             self.profile["status"] = text
             store.save_profile(self.profile)
+
+    def status_emoji(self):
+        """Эмодзи в статус профиля (вставляется текстом в combo)."""
+        ch = EmojiPicker.pick(self)
+        if ch:
+            self.status.setFocus()
+            self.status.lineEdit().insert(ch)
 
     def save_about(self):
         text = self.about.text().strip()[:160]
@@ -323,7 +405,7 @@ class ProfilePage(BasePage):
         m.exec(self.btn_avatar.mapToGlobal(self.btn_avatar.rect().bottomLeft()))
 
     def avatar_sticker(self):
-        chosen = StickerPicker.pick(self)
+        chosen = StickerPicker.pick(self, emoji=False)   # аватар — только образ
         if chosen:
             self.set_avatar({"kind": "sticker", **chosen})
 
@@ -357,9 +439,15 @@ class ProfilePage(BasePage):
 
     def attach_sticker(self):
         chosen = StickerPicker.pick(self)
-        if chosen:
-            self._post_sticker = chosen
-            self.update_attach_preview()
+        if not chosen:
+            return
+        if chosen.get("pack") == "emoji":
+            # обычное эмодзи — сразу текстом в запись
+            self.composer.insertPlainText(str(chosen.get("id")))
+            self.composer.setFocus()
+            return
+        self._post_sticker = chosen
+        self.update_attach_preview()
 
     def attach_track(self):
         st = player.status()
@@ -505,19 +593,21 @@ class ProfilePage(BasePage):
                              (" — " + t["artist"] if t.get("artist") else ""))
             tb.clicked.connect(lambda _=False, p=post: self.play_post_track(p))
             vl.addWidget(tb)
-        # реакции-стикеры
+        # реакции-стикеры и обычные эмодзи
         rrow = QHBoxLayout()
         reactions = post.get("reactions") or {}
         for key in sorted(reactions, key=lambda k: -reactions[k]):
             pack, sid = ar.parse_key(key)
-            path = ar.sticker_path(pack, sid)
-            if not path:
+            path = None if pack == "emoji" else ar.sticker_path(pack, sid)
+            if pack != "emoji" and not path:
                 continue
-            chip = QPushButton(str(reactions[key]))
+            chip = QPushButton(f"{sid} {reactions[key]}" if pack == "emoji"
+                               else str(reactions[key]))
             chip.setObjectName("chip")
-            chip.setIcon(QIcon(QPixmap(path).scaled(20, 20, Qt.KeepAspectRatio,
-                                                     Qt.SmoothTransformation)))
-            chip.setIconSize(QSize(20, 20))
+            if path:
+                chip.setIcon(QIcon(QPixmap(path).scaled(20, 20, Qt.KeepAspectRatio,
+                                                         Qt.SmoothTransformation)))
+                chip.setIconSize(QSize(20, 20))
             chip.setToolTip("Ещё раз!")
             chip.clicked.connect(lambda _=False, pid=post.get("id"), k=key:
                                  self.react(pid, k))
@@ -538,9 +628,11 @@ class ProfilePage(BasePage):
         if self.nick.text() != self.profile.get("nick"):
             self.nick.setText(self.profile.get("nick") or "")
         status = self.profile.get("status") or STATUSES[0]
-        idx = STATUSES.index(status) if status in STATUSES else 0
         self.status.blockSignals(True)
-        self.status.setCurrentIndex(idx)
+        if status in STATUSES:
+            self.status.setCurrentIndex(STATUSES.index(status))
+        else:
+            self.status.setEditText(status)     # свой статус (с эмодзи)
         self.status.blockSignals(False)
         if self.about.text() != self.profile.get("about"):
             self.about.setText(self.profile.get("about") or "")
@@ -558,3 +650,4 @@ class ProfilePage(BasePage):
     def refresh_theme(self):
         self.cover.update()
         self.avatar.update()
+        self._refresh_friends_icon()

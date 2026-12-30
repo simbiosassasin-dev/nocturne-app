@@ -738,6 +738,18 @@ class ServiceManager:
         browser = self._ensure_browser()
         browser.open(it)
 
+    def open_url(self, sid, name, url):
+        """Открыть произвольную ссылку во встроенной веб-панели (HUB)."""
+        if not self.online:
+            self.mw.toast("Нет интернета — ссылка недоступна")
+        browser = self._ensure_browser()
+        # повторное открытие того же слота с новым URL — просто перезагрузка
+        view = browser.views.get(sid)
+        if view is not None and view.url().toString() != url:
+            from PySide6.QtCore import QUrl
+            view.load(QUrl(url))
+        browser.open({"id": sid, "name": str(name or "HUB"), "url": url})
+
     # --- Панель в боковой колонке ---
 
     def create_panel(self):

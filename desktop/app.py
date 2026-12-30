@@ -8,17 +8,20 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
-from PySide6.QtCore import Qt, QTimer, QSettings, Signal, QObject
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QLinearGradient, QPainter, QPixmap, QShortcut
+from PySide6.QtCore import (Qt, QSize, QTimer, QProcess, QSettings, Signal,
+                            QObject)
+from PySide6.QtGui import (QColor, QIcon, QKeySequence, QLinearGradient, QPainter,
+                           QPixmap, QShortcut)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
     QSlider, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from core import assets_registry, paths, player, store, sync as sync_mod
-from desktop import anim, chat_ui, profile_ui
+from core import assets_registry, hub, paths, player, store, sync as sync_mod
+from desktop import anim, chat_ui, hub_ui, profile_ui
 from desktop import service_ui
+from desktop import sticker_ui
 from desktop import themes
 from desktop import views as v
 
@@ -146,6 +149,12 @@ class MainWindow(QMainWindow):
         hl.setContentsMargins(20, 12, 20, 12)
         self.section_title = v.label("Поиск", "section")
         hl.addWidget(self.section_title, 1)
+        # HUB быстрого запуска: 5 настраиваемых слотов в шапке
+        # notify → toast (см. ниже): уведомления HUB видны и в статус-баре,
+        # и через сигнал приложения
+        self.hub_bar = hub_ui.HubBar(opener=self._hub_open,
+                                     notifier=self.signals.notify.emit)
+        hl.addWidget(self.hub_bar)
         self.sync_dot = v.label("", "muted")
         hl.addWidget(self.sync_dot)
         right.addWidget(self.header)
@@ -235,7 +244,15 @@ class MainWindow(QMainWindow):
             b.clicked.connect(lambda _=False, k=key: self.select(k))
             sl.insertWidget(2 + i, b)
             self.nav_buttons[key] = b
-        sl.insertStretch(2 + len(self.page_order), 1)
+        # «Друзья» в левом меню: векторная иконка, открывает колонку друзей
+        self.friends_btn = QPushButton("   Друзья")
+        self.friends_btn.setObjectName("nav")
+        self.friends_btn.setToolTip("Колонка «Друзья» — во вкладке «Профиль»")
+        self.friends_btn.setIconSize(QSize(15, 15))
+        self.friends_btn.clicked.connect(lambda: self.select("profile"))
+        self.friends_btn.setIcon(self._friends_nav_icon())
+        sl.insertWidget(2 + len(self.page_order), self.friends_btn)
+        sl.insertStretch(3 + len(self.page_order), 1)
         # Кастомные сервисы — в пустующей нижней части левой колонки
         self.services = service_ui.ServiceManager(self)
         sl.addWidget(self.services.create_panel())
@@ -307,6 +324,52 @@ class MainWindow(QMainWindow):
         if page:
             page.open_dialog(str(fid))
 
+    # --- HUB быстрого запуска ---
+
+    def _hub_open(self, kind, target, slot):
+        """Слот HUB: веб-ссылка — во встроенном браузере, приложение — на ПК."""
+        title = str(slot.get("title") or "HUB")
+        if kind == "web":
+            self.services.open_url(f"hub_{int(slot.get('index') or 0)}",
+                                   title, target)
+            return
+        prog, args = hub.launch_cmd(slot)
+        if not prog:
+            return
+        if QProcess.startDetached(prog, args):
+            self.signals.notify.emit("▶ " + title)
+        else:
+            self.signals.notify.emit(f"Не удалось запустить: {prog}")
+
+    def _friends_nav_icon(self):
+        """Векторная иконка «Друзья» для левого меню (цвет темы)."""
+        path = os.path.join(assets_registry.ui_dir(), "icon_friends.svg")
+        t = themes.theme(store.load_prefs().get("theme", "gothic"))
+        dpr = self.devicePixelRatioF()
+        pm = QPixmap(sticker_ui.svg_icon(path, t["bone"], 15, dpr))
+        pm.setDevicePixelRatio(dpr)
+        return QIcon(pm)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._adapt_hub_titles()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        # ширины виджетов известны только после первой раскладки
+        QTimer.singleShot(0, self._adapt_hub_titles)
+
+    def _adapt_hub_titles(self):
+        if not hasattr(self, "hub_bar") or not hasattr(self, "header"):
+            return
+        # естественная ширина заголовка (label растягивается на всё свободное)
+        fm = self.section_title.fontMetrics()
+        title_w = fm.horizontalAdvance(self.section_title.text())
+        avail = (self.header.width() - title_w
+                 - self.sync_dot.width() - 60)
+        # слоту с подписью нужно ~112 px, иконке-режиму — 46 px
+        self.hub_bar.set_show_titles(avail >= 5 * 112 + 26)
+
     def _reload_sidebar_bg(self):
         prefs = store.load_prefs()
         kind = prefs.get("sidebarBg", "hollow")
@@ -329,6 +392,7 @@ class MainWindow(QMainWindow):
         self.brand_rune.setText(rune)
         self.cover.setText(rune)
         self._reload_sidebar_bg()
+        self.friends_btn.setIcon(self._friends_nav_icon())
         for page in self.pages.values():
             if hasattr(page, "refresh_theme"):
                 page.refresh_theme()

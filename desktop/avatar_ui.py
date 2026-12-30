@@ -20,6 +20,13 @@ FRAMES = {
 
 BASE = 136.0
 
+# Индикаторы статуса друга (зелёный — в сети, золотой — в игре, серый — офлайн)
+DOT_COLORS = {
+    "online": "#5BD07C",
+    "game": "#D4B06A",
+    "offline": "#6B6570",
+}
+
 
 class Avatar(QWidget):
     def __init__(self, size=136, parent=None):
@@ -29,8 +36,14 @@ class Avatar(QWidget):
         self.spec = {"kind": "sticker", "pack": "hollow_smile_solo",
                      "id": "19_hollow_smile"}
         self.frame = "blood"
+        self._dot = None               # online | game | offline | None
         self._pm_path = None
         self._pm = None
+
+    def set_dot(self, state):
+        """Цветной индикатор статуса в правом нижнем углу аватара."""
+        self._dot = state if state in DOT_COLORS else None
+        self.update()
 
     def set_spec(self, spec):
         self.spec = dict(spec or {})
@@ -113,4 +126,12 @@ class Avatar(QWidget):
             p.drawArc(ring_r, 35 * 16, 50 * 16)
             p.drawArc(ring_r, 215 * 16, 50 * 16)
         # "none" — без рамки
+
+        # Индикатор статуса: цветной кружок в правом нижнем углу
+        if self._dot:
+            r_dot = max(3.0, w * 0.11)
+            cx, cy = w - r_dot - 1.0 * s, w - r_dot - 1.0 * s
+            p.setPen(QPen(QColor(t["ink"]), max(1.0, 2 * s)))
+            p.setBrush(QColor(DOT_COLORS[self._dot]))
+            p.drawEllipse(QPointF(cx, cy), r_dot, r_dot)
         p.end()

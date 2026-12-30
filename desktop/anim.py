@@ -5,7 +5,7 @@
 Wayland; страницы, содержащие QWebEngineView, анимировать не пытаемся
 (безопасно для их рендер-процесса).
 """
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QTimer
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
 
 _DURATION = 170
@@ -61,8 +61,22 @@ def fade_in(widget, duration=_DURATION):
         widget._fade_anim = anim
     except Exception:
         pass
+    # Страховка: stop() не эмитит finished — доводим эффект вручную,
+    # если анимацию не заменили новой.
+    QTimer.singleShot(int(duration) + 40,
+                      lambda w=widget, e=eff, a=anim: _fallback_in(w, e, a))
     anim.start()
     return anim
+
+
+def _fallback_in(widget, eff, anim):
+    try:
+        if getattr(widget, "_fade_anim", None) is not anim:
+            return                      # уже запущена другая анимация
+        eff.setOpacity(1.0)
+        _finish(widget, eff, anim)
+    except RuntimeError:
+        pass
 
 
 def fade_out(widget, duration=_DURATION, on_done=None):
@@ -98,8 +112,21 @@ def fade_out(widget, duration=_DURATION, on_done=None):
         widget._fade_anim = anim
     except Exception:
         pass
+    # stop() не эмитит finished: если анимацию не заменили новой —
+    # доводим скрытие вручную, чтобы виджет не остался полупрозрачным.
+    QTimer.singleShot(int(duration) + 40,
+                      lambda: _fallback_out(widget, eff, anim, _done))
     anim.start()
     return anim
+
+
+def _fallback_out(widget, eff, anim, done):
+    try:
+        if getattr(widget, "_fade_anim", None) is not anim:
+            return                      # уже запущена другая анимация
+        done()
+    except RuntimeError:
+        pass
 
 
 def _finish(widget, eff, anim):

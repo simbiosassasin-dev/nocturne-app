@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLabel,
                                QSpacerItem, QVBoxLayout, QWidget)
 
 from core import assets_registry as ar
+from core import emoji as emoji_core
 from desktop.views import current_theme, label
 
 # Порядок и подписи вкладок поповера/выборщика.
@@ -21,6 +22,8 @@ PACK_TABS = [
     ("hollow_smile_solo", "Соло"),
     ("hollow_smile_duo", "Дуэт"),
 ]
+
+EMOJI_TAB = "emoji"                   # особый «пак»: обычные эмодзи
 
 _ICON_PATH = os.path.join(ar.ui_dir(), "icon_sticker.svg")
 _icon_cache = {}
@@ -37,15 +40,20 @@ def packs_for_tabs():
     return out
 
 
-def sticker_icon(color, size=22, dpr=1.0):
-    """SVG-иконка стикера, перекрашенная в цвет темы (кэшируется)."""
-    px = max(1, int(round(size * dpr)))
-    key = (str(color), px)
+def svg_icon(path, color, size=22, dpr=1.0):
+    """Любая SVG-иконка из assets/ui, перекрашенная в цвет темы (кэш).
+
+    Общий помощник: стикер-иконка чата, иконки HUB-слотов и раздела
+    «Друзья» рисуются одинаково.
+    """
+    key = (str(path), str(color), max(1, int(round(size * dpr))))
     pm = _icon_cache.get(key)
     if pm is not None:
         return pm
+    px = key[2]
+    rend = None
     try:
-        with open(_ICON_PATH, "rb") as f:
+        with open(path, "rb") as f:
             data = QByteArray(f.read())
         rend = QSvgRenderer(data)
     except Exception:
@@ -67,6 +75,11 @@ def sticker_icon(color, size=22, dpr=1.0):
     p.end()
     _icon_cache[key] = pm
     return pm
+
+
+def sticker_icon(color, size=22, dpr=1.0):
+    """SVG-иконка стикера, перекрашенная в цвет темы (кэшируется)."""
+    return svg_icon(_ICON_PATH, color, size, dpr)
 
 
 class StickerIcon(QPushButton):
@@ -126,8 +139,11 @@ class StickerButton(QWidget):
         self.setToolTip(str(title or sid))
         self._scale = 1.0
         self._anim = None
-        path = ar.sticker_path(pack, sid)
-        self._pm = QPixmap(path) if path and os.path.isfile(path) else QPixmap()
+        self._emoji = pack == EMOJI_TAB     # обычный символ вместо картинки
+        self._pm = None
+        if not self._emoji:
+            path = ar.sticker_path(pack, sid)
+            self._pm = QPixmap(path) if path and os.path.isfile(path) else QPixmap()
 
     def _get_scale(self):
         return self._scale
@@ -177,7 +193,14 @@ class StickerButton(QWidget):
             p.setPen(QPen(QColor(t["gold"]), 1))
             p.setBrush(QColor(t["glow"]))
             p.drawRoundedRect(r, 10, 10)
-        if not self._pm.isNull():
+        if self._emoji:
+            # обычный эмодзи: крупный символ по центру ячейки
+            f = p.font()
+            f.setPixelSize(max(14, int(self.cell * 0.46 * self._scale)))
+            p.setFont(f)
+            p.setPen(QColor(t["bone"]))
+            p.drawText(r, Qt.AlignCenter, str(self.sid))
+        elif not self._pm.isNull():
             base = self.cell * 0.74
             target = base * self._scale
             dpr = self.devicePixelRatioF()
@@ -190,13 +213,20 @@ class StickerButton(QWidget):
 
 
 class StickerGrid(QWidget):
-    """Сетка стикеров с вкладками паков: «Соло (20)» / «Дуэт (12)»."""
-    chosen = Signal(str, str)          # pack_id, sticker_id
+    """Сетка стикеров с вкладками: «Соло (20)» / «Дуэт (12)» / «Эмодзи».
 
-    def __init__(self, columns=4, cell=84, scroll_height=None, parent=None):
+    Стандартные эмодзи (вкладка with_emoji) вставляются как текст —
+    сигнал chosen отдаёт pack_id == "emoji" и сам символ.
+    """
+    chosen = Signal(str, str)          # pack_id, sticker_id ("emoji" → символ)
+
+    def __init__(self, columns=4, cell=84, scroll_height=None,
+                 with_packs=True, with_emoji=True, emoji_cell=None,
+                 parent=None):
         super().__init__(parent)
         self.columns = int(columns)
         self.cell = int(cell)
+        self.emoji_cell = int(emoji_cell or min(self.cell, 46))
         self.pack = None
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -205,13 +235,22 @@ class StickerGrid(QWidget):
         tabs_row = QHBoxLayout()
         tabs_row.setSpacing(6)
         self.tab_buttons = {}
-        for pid, name, count in packs_for_tabs():
-            b = QPushButton(f"{name} ({count})")
+        if with_packs:
+            for pid, name, count in packs_for_tabs():
+                b = QPushButton(f"{name} ({count})")
+                b.setObjectName("packTab")
+                b.setCheckable(True)
+                b.clicked.connect(lambda _=False, p=pid: self.show_pack(p))
+                tabs_row.addWidget(b)
+                self.tab_buttons[pid] = b
+        if with_emoji:
+            n = len(emoji_core.all_emojis())
+            b = QPushButton(f"Эмодзи ({n})")
             b.setObjectName("packTab")
             b.setCheckable(True)
-            b.clicked.connect(lambda _=False, p=pid: self.show_pack(p))
+            b.clicked.connect(lambda _=False: self.show_pack(EMOJI_TAB))
             tabs_row.addWidget(b)
-            self.tab_buttons[pid] = b
+            self.tab_buttons[EMOJI_TAB] = b
         tabs_row.addStretch(1)
         root.addLayout(tabs_row)
 
@@ -238,11 +277,23 @@ class StickerGrid(QWidget):
         self.pack = pack_id
         self._rebuild(pack_id)
 
-    def _rebuild(self, pack_id):
+    def _clear(self):
         while self.grid.count():
-            it = self.grid.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+            it = self.grid.takeAt(0)      # spacer'ы просто уходят из лейаута
+            w = it.widget()
+            if w:
+                w.deleteLater()
+
+    def _add_spacer(self, row):
+        self.grid.addItem(QSpacerItem(0, 0, QSizePolicy.Minimum,
+                                      QSizePolicy.Expanding), row, 0,
+                          1, self.columns)
+
+    def _rebuild(self, pack_id):
+        self._clear()
+        if pack_id == EMOJI_TAB:
+            self._rebuild_emoji()
+            return
         stickers = [s for s in ar.all_stickers() if s["pack"] == pack_id]
         for i, s in enumerate(stickers):
             btn = StickerButton(s["pack"], s["id"], s["title"], cell=self.cell)
@@ -250,18 +301,33 @@ class StickerGrid(QWidget):
             self.grid.addWidget(btn, i // self.columns, i % self.columns)
         rows = (len(stickers) + self.columns - 1) // self.columns
         if rows:
-            self.grid.addItem(QSpacerItem(0, 0, QSizePolicy.Minimum,
-                                          QSizePolicy.Expanding), rows, 0,
-                              1, self.columns)
+            self._add_spacer(rows)
+
+    def _rebuild_emoji(self):
+        """Эмодзи с заголовками простых категорий (эмоции, жесты…)."""
+        row = 0
+        for name, items in emoji_core.categories():
+            head = label(name, "gold")
+            self.grid.addWidget(head, row, 0, 1, self.columns)
+            row += 1
+            for i, ch in enumerate(items):
+                btn = StickerButton(EMOJI_TAB, ch, ch, cell=self.emoji_cell)
+                btn.chosen.connect(self.chosen.emit)
+                self.grid.addWidget(btn, row + i // self.columns,
+                                    i % self.columns)
+            row += (len(items) + self.columns - 1) // self.columns
+        if row:
+            self._add_spacer(row)
 
 
 class StickerPicker(QDialog):
-    """Модальный выбор стикера (для записи на стене и аватара профиля).
+    """Модальный выбор стикера/эмодзи (запись на стене, реакции, аватар).
 
-    Те же две вкладки паков, что и в поповере чата.
+    Те же вкладки, что и в поповере чата: «Соло», «Дуэт» и «Эмодзи»
+    (эмодзи отключается там, где нужен только образ — например, аватар).
     """
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, emoji=True):
         super().__init__(parent)
         self.setWindowTitle("Стикеры Hollow Smile")
         self.chosen = None
@@ -269,7 +335,7 @@ class StickerPicker(QDialog):
         lay.setContentsMargins(14, 14, 14, 14)
         lay.setSpacing(10)
         lay.addWidget(label("Выбор стикера", "gold"))
-        self.grid = StickerGrid(columns=4, cell=84)
+        self.grid = StickerGrid(columns=4, cell=84, with_emoji=bool(emoji))
         self.grid.chosen.connect(self._pick)
         lay.addWidget(self.grid, 1)
         lay.addWidget(label("Клик — выбрать · Esc — закрыть", "wallHint"))
@@ -280,8 +346,39 @@ class StickerPicker(QDialog):
         self.accept()
 
     @staticmethod
+    def pick(parent=None, emoji=True):
+        dlg = StickerPicker(parent, emoji=emoji)
+        if dlg.exec():
+            return dlg.chosen
+        return None
+
+
+class EmojiPicker(QDialog):
+    """Компактный выборщик только обычных эмодзи (статус профиля)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Эмодзи")
+        self.chosen = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(8)
+        lay.addWidget(label("Эмодзи", "gold"))
+        self.grid = StickerGrid(columns=8, cell=42, with_packs=False,
+                                with_emoji=True, emoji_cell=42)
+        self.grid.chosen.connect(self._pick)
+        lay.addWidget(self.grid, 1)
+        lay.addWidget(label("Клик — вставить в статус · Esc — закрыть",
+                            "wallHint"))
+        self.resize(430, 460)
+
+    def _pick(self, pack, sid):
+        self.chosen = str(sid)
+        self.accept()
+
+    @staticmethod
     def pick(parent=None):
-        dlg = StickerPicker(parent)
+        dlg = EmojiPicker(parent)
         if dlg.exec():
             return dlg.chosen
         return None

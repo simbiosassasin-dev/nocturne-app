@@ -61,6 +61,7 @@ def load_packs(force=False):
                     "file": fname,
                     "title": str(s.get("title") or sid),
                     "path": path,
+                    "tags": [str(t) for t in (s.get("tags") or []) if str(t).strip()],
                 })
             if not stickers:
                 continue
@@ -75,7 +76,7 @@ def load_packs(force=False):
 
 
 def all_stickers():
-    """Плоский список всех стикеров с путями и именем пака."""
+    """Плоский список всех стикеров с путями, именем пака и тегами."""
     out = []
     for p in load_packs():
         for s in p["stickers"]:
@@ -85,8 +86,53 @@ def all_stickers():
                 "id": s["id"],
                 "title": s["title"],
                 "path": s["path"],
+                "tags": list(s.get("tags") or []),
             })
     return out
+
+
+_WORD_RE = None
+
+
+def suggest_stickers(text, limit=8):
+    """Умные подсказки: последнее введённое слово (от 2 символов) против
+    тегов/названий всех паков (русские и английские синонимы из pack.json).
+
+    Возвращает список стикеров, отсортированных по точности совпадения:
+    точное совпадение тега > начало слова > вхождение.
+    """
+    global _WORD_RE
+    if _WORD_RE is None:
+        import re
+        _WORD_RE = re.compile(r"[a-zA-Zа-яёА-ЯЁ0-9]+")
+    words = _WORD_RE.findall(str(text or "").lower())
+    if not words:
+        return []
+    word = words[-1]
+    if len(word) < 2:
+        return []
+    scored = []
+    for i, s in enumerate(all_stickers()):
+        best = None
+        candidates = [s["title"].lower(), s["id"].lower().replace("_", " ")]
+        candidates += [t.lower() for t in s["tags"]]
+        for cand in candidates:
+            if cand == word:
+                rank = 0
+            elif cand.startswith(word):
+                rank = 1
+            elif word in cand.split():
+                rank = 2
+            elif word in cand:
+                rank = 3
+            else:
+                continue
+            if best is None or rank < best:
+                best = rank
+        if best is not None:
+            scored.append((best, i, s))
+    scored.sort(key=lambda x: (x[0], x[1]))
+    return [s for _, _, s in scored[:limit]]
 
 
 def sticker_path(pack_id, sticker_id):

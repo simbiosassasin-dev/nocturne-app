@@ -6,9 +6,10 @@
 полупрозрачной (0.68), а текст, курсор и иконки остаются на 100%.
 """
 from PySide6.QtCore import (QEasingCurve, QEvent, Property, QPoint,
-                            QPropertyAnimation, QRect, QTimer, Qt, Signal)
-from PySide6.QtGui import (QColor, QCursor, QKeySequence, QPainter, QPen,
-                           QPixmap, QShortcut)
+                            QPropertyAnimation, QRect, QSize, QTimer, Qt,
+                            Signal)
+from PySide6.QtGui import (QColor, QCursor, QKeySequence, QIcon, QPainter,
+                           QPen, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPushButton, QScrollArea, QVBoxLayout, QWidget)
@@ -89,7 +90,15 @@ class InputBar(QWidget):
         self._animate_alpha(0.68 if active else 1.0)
 
     def _animate_alpha(self, target):
-        if abs(self._alpha - target) < 0.01:
+        # Сравниваем с целью именно запущенной анимации: в одном синхронном
+        # блоке свойство ещё не успело измениться, и обычный guard по _alpha
+        # пропустил бы смену цели (панель осталась бы полупрозрачной).
+        running = (self._anim is not None
+                   and self._anim.state() == QPropertyAnimation.Running)
+        if running:
+            if abs(float(self._anim.endValue()) - target) < 0.01:
+                return                  # уже анимируем к этой цели
+        elif abs(self._alpha - target) < 0.01:
             return
         if self._anim is not None:
             try:
@@ -143,6 +152,53 @@ class StickerPopover(QFrame):
         lay.addWidget(self.grid)
         lay.addWidget(label("Клик — отправить в чат · Esc — закрыть", "wallHint"))
         self.hide()
+
+
+# --- Полоска умных подсказок стикеров ---
+
+class SuggestStrip(QFrame):
+    """Компактная полоска над строкой ввода: стикеры по введённому слову.
+
+    Появляется плавно при вводе от 2 символов (теги из pack.json, оба пака),
+    клик по подсказке сразу отправляет стикер в чат.
+    """
+    chosen = Signal(str, str)          # pack_id, sticker_id
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("suggestStrip")
+        self._items = []
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 6, 10, 6)
+        lay.setSpacing(6)
+        self.hint = label("Стикеры:", "wallHint")
+        lay.addWidget(self.hint)
+        self.row = QHBoxLayout()
+        self.row.setSpacing(4)
+        lay.addLayout(self.row, 1)
+        self.hide()
+
+    def set_matches(self, items):
+        """Перестроить кнопки-миниатюры (до 6 штук)."""
+        items = list(items or [])[:6]
+        while self.row.count():
+            it = self.row.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        self._items = items
+        for s in items:
+            b = QPushButton()
+            b.setObjectName("suggestChip")
+            b.setFixedSize(46, 46)
+            b.setToolTip(s.get("title") or s.get("id") or "")
+            path = ar.thumb_path(s["pack"], s["id"], 64) or s.get("path")
+            if path and os.path.isfile(path):
+                b.setIcon(QIcon(QPixmap(path)))
+                b.setIconSize(QSize(34, 34))
+            b.clicked.connect(lambda _=False, p=s["pack"], i=s["id"]:
+                              self.chosen.emit(p, i))
+            self.row.addWidget(b)
+        self.row.addStretch(1)
 
 
 # --- Страница чата ---
@@ -208,8 +264,16 @@ class ChatPage(BasePage):
         self.thread_scroll.setWidget(self.thread_host)
         grid.addWidget(self.thread_scroll, 0, 0)
 
+        # Панель ввода + полоска подсказок над ней (в одной ячейке снизу)
+        input_wrap = QWidget()
+        iw = QVBoxLayout(input_wrap)
+        iw.setContentsMargins(8, 0, 8, 8)
+        iw.setSpacing(6)
+        self.suggest = SuggestStrip()
+        iw.addWidget(self.suggest)
         self.input_bar = InputBar()
-        grid.addWidget(self.input_bar, 0, 0, Qt.AlignmentFlag.AlignBottom)
+        iw.addWidget(self.input_bar)
+        grid.addWidget(input_wrap, 0, 0, Qt.AlignmentFlag.AlignBottom)
         right.addWidget(area, 1)
 
         body.addLayout(right, 1)
@@ -231,13 +295,17 @@ class ChatPage(BasePage):
         self._leave_timer.timeout.connect(self._leave_hide)
         self.input_bar.icon.installEventFilter(self)
         self.popover.installEventFilter(self)
-        app = QApplication.instance()
-        if app is not None:
-            app.installEventFilter(self)
+        self._app_filter = False        # фильтр приложения — только пока поповер открыт
+        self._filter_gen = 0
 
         # Связка строки ввода
         self.input_bar.input.returnPressed.connect(self.send)
         self.input_bar.send_btn.clicked.connect(self.send)
+        # Клик по SVG-иконке — открыть/закрить поповер (плюс наведение выше)
+        self.input_bar.icon.clicked.connect(self._on_icon_click)
+        # Умные подсказки стикеров по введённому слову
+        self.suggest.chosen.connect(self._suggest_chosen)
+        self.input_bar.input.textChanged.connect(self._update_suggests)
 
         # Esc — закрыть поповер
         self._esc = QShortcut(QKeySequence(Qt.Key_Escape), self)
@@ -258,7 +326,7 @@ class ChatPage(BasePage):
         elif obj is self.popover:
             if t == QEvent.Enter:
                 self._leave_timer.stop()
-        elif t == QEvent.MouseButtonPress and self.popover.isVisible():
+        elif self._app_filter and t == QEvent.MouseButtonPress:
             try:
                 gp = ev.globalPosition().toPoint()
             except AttributeError:
@@ -267,6 +335,29 @@ class ChatPage(BasePage):
                     and not self._under(icon, gp)):
                 self.hide_popover()
         return super().eventFilter(obj, ev)
+
+    def _set_app_filter(self, on):
+        """Клик вне поповера: ловим события приложения, пока он открыт."""
+        app = QApplication.instance()
+        if app is None:
+            return
+        self._filter_gen += 1
+        gen = self._filter_gen
+        if on and not self._app_filter:
+            self._app_filter = True
+            app.installEventFilter(self)
+        elif not on and self._app_filter:
+            self._app_filter = False
+            # снимаем вне текущего вызова eventFilter (и с защитой от
+            # повторного показа поповера в этом же цикле)
+            QTimer.singleShot(0, lambda: self._remove_app_filter(gen))
+
+    def _remove_app_filter(self, gen):
+        if self._app_filter or gen != self._filter_gen:
+            return
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
 
     @staticmethod
     def _under(widget, global_pos):
@@ -302,6 +393,41 @@ class ChatPage(BasePage):
         else:
             self.show_popover(pinned=True)
 
+    def _on_icon_click(self):
+        # Клик: закрепить открытый (по наведению) поповер либо открыть свой
+        if self.popover.isVisible() and not self._pop_pinned:
+            self._pop_pinned = True      # «приколоть» — не закроется при уходе
+        else:
+            self._toggle_popover()
+
+    # --- Умные подсказки стикеров по словам ---
+
+    def _update_suggests(self, text):
+        """Полоска подсказок: от 2 символов, пока поповер стикеров закрыт."""
+        if self.popover.isVisible() or len(str(text or "").strip()) < 2:
+            self._hide_strip()
+            return
+        matches = ar.suggest_stickers(text, 6)
+        if not matches:
+            self._hide_strip()
+            return
+        self.suggest.set_matches(matches)
+        if not self.suggest.isVisible():
+            self.suggest.show()
+            self.suggest.raise_()
+            anim.fade_in(self.suggest, 150)
+        else:
+            self.suggest.update()
+
+    def _hide_strip(self):
+        if self.suggest.isVisible():
+            anim.fade_out(self.suggest, 120)
+
+    def _suggest_chosen(self, pack, sid):
+        """Клик по подсказке — стикер сразу уходит в чат."""
+        self.send_sticker(pack, sid)
+        self.input_bar.input.clear()
+
     def show_popover(self, pinned=False):
         if pinned:
             self._pop_pinned = True
@@ -316,15 +442,18 @@ class ChatPage(BasePage):
         x = max(4, x)
         y = max(4, top.y() - h)
         self.popover.move(x, y)
+        self._hide_strip()               # поповер встанет на место подсказок
         self.popover.show()
         self.popover.raise_()
         anim.fade_in(self.popover, 170)
         self.input_bar.set_overlay(True)
+        self._set_app_filter(True)
 
     def hide_popover(self):
         self._pop_pinned = False
         self._hover_timer.stop()
         self._leave_timer.stop()
+        self._set_app_filter(False)
         if not self.popover.isVisible():
             return
         self.input_bar.set_overlay(False)
@@ -332,6 +461,7 @@ class ChatPage(BasePage):
 
     def hideEvent(self, ev):
         # Страница скрыта (смена вкладки) — поповер закрываем сразу.
+        self._set_app_filter(False)
         if self.popover.isVisible():
             self._pop_pinned = False
             self.input_bar.set_overlay(False)
@@ -411,6 +541,11 @@ class ChatPage(BasePage):
             QTimer.singleShot(900, self._guide_reply)
 
     def _popover_chosen(self, pack, sid):
+        if pack == "emoji":
+            # обычный эмодзи — вставляем текстом в строку ввода
+            self.input_bar.input.insert(str(sid))
+            self.input_bar.input.setFocus()
+            return
         self.send_sticker(pack, sid)
 
     def _guide_reply(self):

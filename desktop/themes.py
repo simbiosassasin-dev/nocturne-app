@@ -206,4 +206,26 @@ QPushButton#packTab:checked {{
     color: {t['gold']}; font-weight: 600;
 }}
 QPushButton#delPost {{ padding: 6px 14px; min-width: 100px; }}
+QFrame#hubBar {{ background: transparent; border: none; }}
+QPushButton#hubGear {{
+    background: transparent; border: 1px solid {t['glow']}; border-radius: 8px;
+    padding: 0; min-width: 26px; max-width: 26px;
+    min-height: 26px; max-height: 26px; font-size: 13px;
+}}
+QPushButton#hubGear:hover {{ border-color: {t['gold']}; background: {t['glow']}; }}
+QFrame#suggestStrip {{
+    background: {t['panel2']}; border: 1px solid {t['glow']};
+    border-radius: 10px;
+}}
+QPushButton#suggestChip {{
+    background: transparent; border: 1px solid {t['glow']}; border-radius: 10px;
+    padding: 0; min-width: 46px; max-width: 46px;
+    min-height: 46px; max-height: 46px;
+}}
+QPushButton#suggestChip:hover {{ border-color: {t['gold']}; background: {t['glow']}; }}
+QFrame#friendRow {{
+    background: transparent; border: 1px solid transparent; border-radius: 8px;
+}}
+QFrame#friendRow:hover {{ background: {t['panel2']}; border: 1px solid {t['glow']}; }}
+QLabel#friendName {{ color: {t['bone']}; font-size: 12px; font-weight: 600; }}
 """
