@@ -1,5 +1,46 @@
+# --- Python ---
 __pycache__/
-*.pyc
-offline_cache/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# --- Локальные данные пользователя (Local-First: живут в ~/.local/share/nocturne) ---
 *.db
+*.sqlite*
+offline_cache/
+hub_icons/
+service_icons/
+web_profile/
+web_cache/
+
+# Профили/базы приложения — на случай, если NOCTURNE_HOME указывает в репозиторий
+profile.json
+prefs.json
+hub.json
+history.json
+playlists.json
+sources.json
+analysis.json
+cache-map.json
+deleted.json
+sync.json
+services.json
+
+# --- Логи и временные файлы ---
+*.log
+*.tmp
+*.bak
+*.orig
+*~
+
+# --- Сборки / пакеты ---
 *.apk
+dist/
+build/
+
+# --- Редакторы и система ---
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
