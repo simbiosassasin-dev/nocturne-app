@@ -5,6 +5,7 @@ on:
     paths:
       - "core/**"
       - "phone/**"
+      - "assets/**"
       - ".github/workflows/build-apk.yml"
   workflow_dispatch:
 
@@ -44,10 +45,25 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r phone/requirements.txt
 
+      - name: Verify Flet core and extensions
+        run: |
+          python -c "import flet, flet_audio; print('Flet + flet-audio extension import OK')"
+
       - name: Include shared core/ into the mobile app bundle
         run: |
           rm -rf phone/core
           cp -r core phone/core
+
+      # Этап 11: стикерпаки (assets/packs и assets/stickers, включая Smile Play)
+      # должны лежать внутри мобильного бандла: assets_registry.repo_root()
+      # в собранном приложении указывает на каталог phone/.
+      - name: Bundle sticker assets into the mobile app
+        run: |
+          mkdir -p phone/assets
+          if [ -d assets/stickers ]; then cp -r assets/stickers phone/assets/; fi
+          if [ -d assets/packs ]; then cp -r assets/packs phone/assets/; fi
+          echo "Sticker packs bundled:"
+          find phone/assets -maxdepth 2 -name pack.json | sort
 
       - name: Build APK with flet build apk
         run: flet build apk phone --output dist --yes

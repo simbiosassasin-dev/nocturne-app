@@ -246,6 +246,7 @@ class NocturneApp:
         self.layout_mode = layout_mod.flet_mode(getattr(page, "width", 0) or 0)
         self._expanded_card = None      # раскрытие карточки в мобильной ленте
         self.group_form_open = False    # форма создания группы
+        self.music_add_open = False    # форма добавления аудио в «Мою музыку»
         self.group_view = None          # открытая группа (блог) или None
         self.group_name_draft = ""
         self.group_desc_draft = ""
@@ -254,7 +255,11 @@ class NocturneApp:
         self._post_track = None         # прикреплённый трек записи
         self.track_picker_open = False  # выбор трека из «Моей музыки»
         self._editing_post = None       # правится запись блога (✎) или None
-        self._file_picker = None
+        # Этап 11 (фикс Android): FilePicker — сервис, а не контрол в overlay.
+        # Отдельный пикер на каждый канал выбора, чтобы on_result однозначно
+        # знал назначение (фото истории/ленты/поста или аудио).
+        self._file_pickers = {}
+        self._pick_channel = None
         # --- Этап 8: «Лента круга» и «Истории на 24 часа» ---
         self.feed_draft = ""
         self.feed_image = None
@@ -266,6 +271,7 @@ class NocturneApp:
         self.story_track_on = True
         self.story_view = None          # {"author_id", "index"} открытого просмотра
         self.comment_drafts = {}
+        self._story_counter = None     # ft.Text со счётчиком символов истории
         # --- Этап 10: мобильный пикер стикеров/эмодзи и полноэкранный просмотр ---
         self.sticker_picker_target = None   # "feed" | "story" | None
         self.sticker_picker_tab = "hollow_smile_solo"
@@ -335,6 +341,9 @@ class NocturneApp:
             self.backend.set_volume(self._volume)
         except Exception:
             pass
+        # Регистрируем FilePicker-сервисы до первой отрисовки страницы, чтобы
+        # их id уже были известны клиенту и кнопки с action=PickFiles работали.
+        self._init_file_pickers()
 
         # Постоянный заголовок: обновляется без пересборки поля ввода.
         self.header_rune_text = ft.Text(self.profile_rune, size=24, color=t["gold"])
@@ -867,7 +876,7 @@ class NocturneApp:
                        max_lines=max_lines, text_align=align)
 
     def _card(self, content, pad=14, highlight=False, gradient=False, on_tap=None,
-              border_color=None, bgcolor=None):
+              border_color=None, bgcolor=None, key=None):
         t = self._colors()
         kwargs = {
             "content": content,
@@ -875,6 +884,8 @@ class NocturneApp:
             "border_radius": 14,
             "border": ft.Border.all(1, border_color or hexrgba(t["gold"], 0.28 if highlight else 0.18)),
         }
+        if key is not None:
+            kwargs["key"] = key
         if gradient:
             kwargs["gradient"] = ft.LinearGradient(
                 begin=ft.Alignment(-1, -1), end=ft.Alignment(1, 1),
@@ -887,8 +898,8 @@ class NocturneApp:
             kwargs["on_click"] = on_tap
         return ft.Container(**kwargs)
 
-    def _btn(self, label, on_click, tone="plain", height=38, expand=False, width=None,
-             text_size=12, icon=None, bold=False, radius=10):
+    def _btn(self, label, on_click=None, tone="plain", height=38, expand=False, width=None,
+             text_size=12, icon=None, bold=False, radius=10, action=None):
         t = self._colors()
         if tone == "primary":
             bg, border, fg = hexrgba(t["blood"], 0.55), hexrgba(t["gold"], 0.45), t["bone"]
@@ -917,8 +928,13 @@ class NocturneApp:
             "border_radius": radius,
             "bgcolor": bg,
             "border": ft.Border.all(1, border),
-            "on_click": on_click,
         }
+        # Кнопка может либо слать клик в Python, либо нести клиентское действие
+        # (например PickFiles), которое выполняется внутри жеста на Android.
+        if on_click is not None:
+            kwargs["on_click"] = on_click
+        if action is not None:
+            kwargs["action"] = action
         if expand:
             kwargs["expand"] = True
         if width is not None:
@@ -1793,6 +1809,40 @@ class NocturneApp:
         self.story_form_open = False
         self._safe_redraw()
 
+    def _story_limit(self):
+        try:
+            return int(getattr(feed, "STORY_MAX_TEXT", 220) or 220)
+        except Exception:
+            return 220
+
+    def _story_counter_text(self):
+        """Отдельный счётчик символов под полем подписи истории (Этап 11)."""
+        limit = self._story_limit()
+        n = len(getattr(self, "story_text_draft", "") or "")
+        self._story_counter = ft.Text(
+            f"{n}/{limit}", size=10, color=self._colors()["ash"],
+            text_align=ft.TextAlign.RIGHT)
+        return self._story_counter
+
+    def _on_story_text_change(self, e):
+        """Живое обновление счётчика без полной перестройки формы (без потери фокуса)."""
+        limit = self._story_limit()
+        val = str(getattr(getattr(e, "control", None), "value", "") or "")
+        if len(val) > limit:
+            val = val[:limit]
+            try:
+                e.control.value = val
+            except Exception:
+                pass
+        self.story_text_draft = val
+        counter = getattr(self, "_story_counter", None)
+        if counter is not None:
+            try:
+                counter.value = f"{len(val)}/{limit}"
+                counter.update()
+            except Exception:
+                pass
+
     def _feed_open_story_view(self, author_id, index=0):
         stories = feed.active_stories(str(author_id))
         if not stories:
@@ -1873,32 +1923,6 @@ class NocturneApp:
         self._safe_redraw()
         return p
 
-    async def _pick_story_image(self, e=None):
-        try:
-            files = await self._get_file_picker().pick_files(
-                allow_multiple=False, file_type=ft.FilePickerFileType.IMAGE)
-        except Exception as exc:
-            self.toast("Выбор картинки недоступен: " + str(exc)[:80])
-            return
-        paths_ = [f.path for f in (files or []) if getattr(f, "path", None)]
-        if paths_:
-            self.story_image = str(paths_[0])
-            self.toast("Фото истории выбрано")
-            self._safe_redraw()
-
-    async def _pick_feed_image(self, e=None):
-        try:
-            files = await self._get_file_picker().pick_files(
-                allow_multiple=False, file_type=ft.FilePickerFileType.IMAGE)
-        except Exception as exc:
-            self.toast("Выбор картинки недоступен: " + str(exc)[:80])
-            return
-        paths_ = [f.path for f in (files or []) if getattr(f, "path", None)]
-        if paths_:
-            self.feed_image = str(paths_[0])
-            self.toast("Картинка для поста выбрана")
-            self._safe_redraw()
-
     def _feed_story_react(self, emoji, story_id):
         feed.react_to_story(story_id, emoji)
         self._safe_redraw()
@@ -1945,7 +1969,8 @@ class NocturneApp:
     def _open_sticker_picker(self, target, e=None):
         self.sticker_picker_target = str(target or "feed")
         if self.sticker_picker_tab not in ("hollow_smile_solo",
-                                          "hollow_smile_duo", "emoji"):
+                                          "hollow_smile_duo", "smile_play",
+                                          "emoji"):
             self.sticker_picker_tab = "hollow_smile_solo"
         self._safe_redraw()
 
@@ -1980,6 +2005,7 @@ class NocturneApp:
         tab = self.sticker_picker_tab or "hollow_smile_solo"
         tab_defs = [("hollow_smile_solo", "Соло"),
                     ("hollow_smile_duo", "Дуэт"),
+                    ("smile_play", "Smile Play"),
                     ("emoji", "Эмодзи")]
         tabs = []
         for tid, lbl in tab_defs:
@@ -2124,12 +2150,19 @@ class NocturneApp:
                                                     size=32, icon_size=16)]),
             self._muted(f"Активно {feed.stories_count()} из {feed.STORY_MAX_PER_USER} · "
                         f"свободно {left}. Фото ≤1080 px и <500 КБ. Только друзьям."),
+            # Собственный счётчик символов вынесен под поле: встроенный счётчик
+            # max_length в тесном TextField(height=42) накладывался на текст.
             self._input(value=getattr(self, "story_text_draft", ""),
                         placeholder="Короткая подпись (до 220 символов)",
-                        on_change=lambda e: setattr(self, "story_text_draft", e.control.value or ""),
-                        max_length=feed.STORY_MAX_TEXT, height=42),
+                        on_change=self._on_story_text_change,
+                        height=42),
             ft.Row([
-                self._btn("Фото…", self._pick_story_image, tone="plain", height=34, text_size=11),
+                ft.Container(expand=True),
+                self._story_counter_text(),
+            ], spacing=6),
+            ft.Row([
+                self._btn("Фото…", action=self._pick_action("story_image"),
+                          tone="plain", height=34, text_size=11),
                 self._btn("Стикер / эмодзи",
                           lambda e: self._open_sticker_picker("story"),
                           tone="gold", height=34, text_size=11),
@@ -2442,7 +2475,8 @@ class NocturneApp:
                         placeholder="Поделись с друзьями, группами или ритуалом…",
                         on_change=lambda e: setattr(self, "feed_draft", e.control.value or "")),
             ft.Row([
-                self._btn("Фото", self._pick_feed_image, height=34, text_size=11),
+                self._btn("Фото", action=self._pick_action("feed_image"),
+                          height=34, text_size=11),
                 self._btn("Стикер / эмодзи",
                           lambda e: self._open_sticker_picker("feed"),
                           height=34, text_size=11),
@@ -2632,7 +2666,7 @@ class NocturneApp:
             self._inline_empty("♫", "Добавь аудио в коллекцию")
         actions = [ft.IconButton(ft.Icons.ADD, icon_size=18,
                                  icon_color=t["gold"], tooltip="Добавить аудио",
-                                 on_click=self._pick_music_files)]
+                                 on_click=lambda e: self._open_music_add_form())]
         if len(all_tracks) > 3:
             actions.append(self._expand_btn("music", len(all_tracks), "вся музыка"))
         return self._card(ft.Column([
@@ -2676,8 +2710,15 @@ class NocturneApp:
         ], spacing=9), pad=13)
 
     def _profile_overlays(self):
-        """Форма создания группы и открытый блог (в ленте/основной колонке)."""
+        """Формы добавления музыки/создания группы и открытый блог.
+
+        В планшетной раскладке (≥700 dp) эти блоки живут в левой основной
+        колонке, а кнопки «+» — в правой колонке карточек, поэтому после
+        открытия формы мы дополнительно прокручиваем к ней тело страницы.
+        """
         out = []
+        if getattr(self, "music_add_open", False):
+            out.append(self._music_add_form())
         if self.group_form_open:
             out.append(self._group_form())
         if self.group_view:
@@ -3095,58 +3136,293 @@ class NocturneApp:
                 out.append(self._track_row(item, library, i, st, mode="library"))
         return out
 
-    # --- Этап 6/7: файлы, группы и блог Flet ---
+    # --- Этап 6/7/11: файловый пикер (Android-safe) и формы групп/музыки ---
 
-    def _get_file_picker(self):
-        """Единый FilePicker в overlay страницы: аудио для «Моей музыки»
-        и картинки для записей блога."""
-        if self._file_picker is None:
-            self._file_picker = ft.FilePicker()
+    # Раньше ожидание результата pick_files обрывалось на 10-й секунде, пока
+    # пользователь выбирает фото в системной галерее Android. Для императивного
+    # вызова даём широкий лимит; основной путь на устройстве — клиентское
+    # действие ft.PickFiles + on_result (результат приходит событием и не
+    # зависит от времени жизни invoke-вызова).
+    FILE_PICK_TIMEOUT_SEC = 300
+
+    # with_data=True для картинок: на Android путь иногда приходит как
+    # content:// и не читается через open(); байты позволяют сохранить фото
+    # в NOCTURNE_HOME/picked. Аудио большие — для них достаточно пути из кэша.
+    PICK_CHANNELS = {
+        "story_image": {"file_type": ft.FilePickerFileType.IMAGE,
+                        "multiple": False, "with_data": True},
+        "feed_image": {"file_type": ft.FilePickerFileType.IMAGE,
+                       "multiple": False, "with_data": True},
+        "post_image": {"file_type": ft.FilePickerFileType.IMAGE,
+                       "multiple": False, "with_data": True},
+        "music": {"file_type": ft.FilePickerFileType.AUDIO,
+                  "multiple": True, "with_data": False},
+    }
+
+    def _page_service_lists(self):
+        """Все списки сервисов страницы: публичный page.services и внутренний
+        реестр ServiceRegistry (туда сервисы Flet 1.2 могут авто-регистрироваться)."""
+        lists = []
+        try:
+            public = getattr(self.page, "services", None)
+            if isinstance(public, list):
+                lists.append(public)
+        except Exception:
+            pass
+        try:
+            registry = getattr(self.page, "_services", None)
+            inner = getattr(registry, "_services", None)
+            if isinstance(inner, list):
+                lists.append(inner)
+            elif isinstance(registry, list):
+                lists.append(registry)
+        except Exception:
+            pass
+        return lists
+
+    def _attach_page_service(self, svc):
+        """Идемпотентно прикрепляет сервис Flet 1.x (FilePicker/Clipboard/Audio).
+
+        Сервисы нельзя класть в page.overlay/controls — иначе Android-клиент
+        показывает «Unknown control». Официальный путь — page.services;
+        не дублируем один экземпляр, если он уже попал во внутренний реестр.
+        """
+        for lst in self._page_service_lists():
+            if any(s is svc for s in lst):
+                return svc
+        try:
+            if isinstance(self.page.services, list):
+                self.page.services.append(svc)
+                return svc
+        except Exception:
+            pass
+        try:
+            self.page.register_service(svc)
+        except Exception:
+            pass
+        return svc
+
+    def _clipboard_service(self):
+        """Ленивый Clipboard-сервис, прикреплённый к странице (а не «сирота»)."""
+        clip = getattr(self, "_clipboard", None)
+        if clip is None:
+            clip = ft.Clipboard()
+            self._clipboard = clip
+        return self._attach_page_service(clip)
+
+    def _init_file_pickers(self):
+        """Создаёт по FilePicker-сервису на канал до первой отрисовки."""
+        self._file_pickers = {}
+        for channel in self.PICK_CHANNELS:
+            picker = ft.FilePicker(
+                on_result=lambda e, ch=channel: self._on_pick_result(ch, e))
+            self._file_pickers[channel] = picker
+            self._attach_page_service(picker)
+
+    def _file_picker_for(self, channel):
+        """FilePicker-сервис канала (с ленивой инициализацией для тестов)."""
+        channel = channel if channel in self.PICK_CHANNELS else "story_image"
+        pickers = getattr(self, "_file_pickers", None)
+        if not isinstance(pickers, dict):
+            pickers = self._file_pickers = {}
+        picker = pickers.get(channel)
+        if picker is None:
+            picker = ft.FilePicker(
+                on_result=lambda e, ch=channel: self._on_pick_result(ch, e))
+            pickers[channel] = picker
+            self._attach_page_service(picker)
+        return picker
+
+    def _get_file_picker(self, channel="story_image"):
+        """Обратная совместимость: вернуть FilePicker канала (НЕ overlay)."""
+        return self._file_picker_for(channel)
+
+    def _pick_action(self, channel):
+        """Клиентское действие для кнопки: открывает нативный пикер внутри жеста."""
+        cfg = self.PICK_CHANNELS.get(channel) or self.PICK_CHANNELS["story_image"]
+        picker = self._file_picker_for(channel)
+        return ft.PickFiles(
+            picker,
+            allow_multiple=bool(cfg["multiple"]),
+            file_type=cfg["file_type"],
+            with_data=bool(cfg.get("with_data", False)),
+        )
+
+    def _on_pick_result(self, channel, e):
+        files = list(getattr(e, "files", None) or [])
+        self._handle_picked_files(channel, files)
+
+    def _materialize_picked_file(self, f):
+        """Путь к выбранному файлу; на Android path может быть пуст (content://),
+        поэтому при наличии bytes сохраняем их в NOCTURNE_HOME/picked."""
+        path = getattr(f, "path", None)
+        if path and os.path.isfile(path):
+            return path
+        data = getattr(f, "bytes", None)
+        if data:
             try:
-                self.page.overlay.append(self._file_picker)
-                self.page.update()
+                picked_dir = os.path.join(paths.home_dir(), "picked")
+                os.makedirs(picked_dir, exist_ok=True)
+                raw_name = str(getattr(f, "name", "") or "picked.bin")
+                name = os.path.basename(raw_name).replace("\x00", "") or "picked.bin"
+                fp = os.path.join(picked_dir, f"{int(time.time() * 1000)}_{name}")
+                with open(fp, "wb") as fh:
+                    fh.write(bytes(data))
+                return fp
             except Exception:
-                pass
-        return self._file_picker
+                return path or None
+        return path or None
+
+    def _handle_picked_files(self, channel, files):
+        paths_ = []
+        for f in (files or []):
+            p = self._materialize_picked_file(f)
+            if p:
+                paths_.append(p)
+        if channel == "music":
+            if not paths_:
+                return
+            try:
+                added = profile_cards.add_music_files(paths_)
+            except Exception as exc:
+                self.toast("Не удалось добавить: " + str(exc)[:80])
+                return
+            self.music_add_open = False
+            self.toast(f"Добавлено треков: {len(added)}")
+            self.request_redraw(force=True)
+            return
+        if not paths_:
+            return
+        img = str(paths_[0])
+        if channel == "story_image":
+            self.story_image = img
+            self.toast("Фото истории выбрано")
+            self._safe_redraw()
+        elif channel == "feed_image":
+            self.feed_image = img
+            self.toast("Картинка для поста выбрана")
+            self._safe_redraw()
+        elif channel == "post_image":
+            self._post_image = img
+            self.toast("Картинка прикреплена")
+            self.request_redraw(force=True)
+
+    async def _pick_with_timeout(self, channel, **overrides):
+        """Императивный вызов с широким лимитом (десктоп/программный сценарий).
+
+        На Android основной путь — действие PickFiles + on_result; этот метод
+        остаётся для программного/десктопного вызова и не имеет 10-секундного
+        ограничения: пользователь может спокойно выбирать файл до 300 c.
+        """
+        cfg = self.PICK_CHANNELS[channel]
+        kwargs = {
+            "allow_multiple": bool(cfg["multiple"]),
+            "file_type": cfg["file_type"],
+            "with_data": bool(cfg.get("with_data", False)),
+        }
+        kwargs.update(overrides)
+        picker = self._file_picker_for(channel)
+        return await asyncio.wait_for(
+            picker.pick_files(**kwargs), timeout=self.FILE_PICK_TIMEOUT_SEC)
 
     async def _pick_music_files(self, e=None):
         try:
-            files = await self._get_file_picker().pick_files(
-                allow_multiple=True, file_type=ft.FilePickerFileType.AUDIO)
+            files = await self._pick_with_timeout("music")
         except Exception as exc:
             self.toast("Выбор файлов недоступен: " + str(exc)[:80])
             return
-        paths_ = [f.path for f in (files or []) if getattr(f, "path", None)]
-        if not paths_:
-            return
-        try:
-            added = profile_cards.add_music_files(paths_)
-        except Exception as exc:
-            self.toast("Не удалось добавить: " + str(exc)[:80])
-            return
-        self.toast(f"Добавлено треков: {len(added)}")
-        self.request_redraw(force=True)
+        self._handle_picked_files("music", files)
 
     async def _pick_post_image(self, e=None):
         try:
-            files = await self._get_file_picker().pick_files(
-                allow_multiple=False, file_type=ft.FilePickerFileType.IMAGE)
+            files = await self._pick_with_timeout("post_image")
         except Exception as exc:
             self.toast("Выбор картинки недоступен: " + str(exc)[:80])
             return
-        paths_ = [f.path for f in (files or []) if getattr(f, "path", None)]
-        if not paths_:
+        self._handle_picked_files("post_image", files)
+
+    async def _pick_story_image(self, e=None):
+        try:
+            files = await self._pick_with_timeout("story_image")
+        except Exception as exc:
+            self.toast("Выбор картинки недоступен: " + str(exc)[:80])
             return
-        self._post_image = str(paths_[0])
-        self.toast("Картинка прикреплена")
-        self.request_redraw(force=True)
+        self._handle_picked_files("story_image", files)
+
+    async def _pick_feed_image(self, e=None):
+        try:
+            files = await self._pick_with_timeout("feed_image")
+        except Exception as exc:
+            self.toast("Выбор картинки недоступен: " + str(exc)[:80])
+            return
+        self._handle_picked_files("feed_image", files)
+
+    # --- автопрокрутка к только что открывшейся форме ----------------------
+
+    def _scroll_to_form(self, scroll_key):
+        """Просит тело вкладки прокрутиться к контролу с ключом scroll_key."""
+        try:
+            self.page.run_task(self._scroll_to_key, scroll_key)
+        except Exception:
+            pass
+
+    async def _scroll_to_key(self, scroll_key):
+        try:
+            await asyncio.sleep(0.08)  # дождаться раскладки после redraw()
+            await self.body.scroll_to(scroll_key=scroll_key, duration=280)
+        except Exception:
+            try:
+                await self.body.scroll_to(offset=-1, duration=220)
+            except Exception:
+                pass
+
+    def _open_music_add_form(self, e=None):
+        """Открывает форму добавления аудио и прокручивает к ней (левая колонка
+        на планшете / лента профиля на телефоне)."""
+        self.music_add_open = True
+        try:
+            # На планшете карточка «Моя музыка» живёт в правой колонке, а её
+            # полный раздел и форма — в левой: переключаем раздел.
+            if getattr(self, "layout_mode", "mobile") == "tablet":
+                self.profile_section = "music"
+        except Exception:
+            pass
+        self.redraw()
+        self._scroll_to_form("nocturne_music_add_form")
+
+    def _close_music_add_form(self, e=None):
+        self.music_add_open = False
+        self.redraw()
+
+    def _music_add_form(self):
+        """Форма добавления аудиофайлов в «Мою музыку» (Этап 11)."""
+        t = self._colors()
+        return self._card(ft.Column([
+            self._section("Добавить музыку"),
+            self._muted(
+                "Выбери один или несколько аудиофайлов с устройства "
+                "(MP3, M4A, OGG, FLAC, WAV). Треки копируются в коллекцию "
+                "Nocturne и появляются в «Моей музыке».", size=11),
+            self._btn("Выбрать аудиофайлы", None,
+                      action=self._pick_action("music"),
+                      tone="primary", height=40, bold=True, text_size=12),
+            self._btn("Отмена", self._close_music_add_form,
+                      tone="plain", height=36, text_size=12),
+        ], spacing=9), pad=13,
+            border_color=hexrgba(t["gold"], 0.34),
+            key=ft.ScrollKey("nocturne_music_add_form"))
 
     def _toggle_group_form(self, e=None):
-        self.group_form_open = not self.group_form_open
-        if not self.group_form_open:
+        opening = not self.group_form_open
+        self.group_form_open = opening
+        if not opening:
             self.group_name_draft = ""
             self.group_desc_draft = ""
         self.redraw()
+        if opening:
+            # Форма создания группы рендерится в левой/основной колонке —
+            # прокручиваем к ней, чтобы она сразу была видна на планшете.
+            self._scroll_to_form("nocturne_group_form")
 
     def _on_group_name_change(self, e):
         self.group_name_draft = str(getattr(e.control, "value", "") or "")
@@ -3208,7 +3484,8 @@ class NocturneApp:
                 self._btn("Отмена", self._toggle_group_form, tone="plain",
                           height=40, width=92, text_size=12),
             ], spacing=8),
-        ], spacing=9), pad=13, border_color=hexrgba(t["gold"], 0.34))
+        ], spacing=9), pad=13, border_color=hexrgba(t["gold"], 0.34),
+            key=ft.ScrollKey("nocturne_group_form"))
 
     def _group_view_ui(self):
         """Блог группы: композер записи и список постов (Этап 6/7)."""
@@ -3249,7 +3526,7 @@ class NocturneApp:
             children.append(ft.Row(chips, spacing=6,
                                   vertical_alignment=ft.CrossAxisAlignment.CENTER))
         children.append(ft.Row([
-            self._btn("🖼", self._pick_post_image, tone="plain",
+            self._btn("🖼", action=self._pick_action("post_image"), tone="plain",
                       width=46, height=38, text_size=13),
             self._btn("♫ трек", self._toggle_track_picker, tone="gold",
                       width=94, height=38, text_size=11),
@@ -3676,9 +3953,7 @@ class NocturneApp:
     async def _on_paste_search(self, e):
         text = ""
         try:
-            if self._clipboard is None:
-                self._clipboard = ft.Clipboard()
-            text = await self._clipboard.get() or ""
+            text = await self._clipboard_service().get() or ""
         except Exception:
             self.toast("Буфер обмена недоступен — вставь ссылку в поле вручную")
             return
@@ -4088,9 +4363,7 @@ class NocturneApp:
             self.toast("Сейчас ничего не играет")
             return
         try:
-            if self._clipboard is None:
-                self._clipboard = ft.Clipboard()
-            await self._clipboard.set(url)
+            await self._clipboard_service().set(url)
             self.toast("Ссылка скопирована")
         except Exception:
             self.toast("Не удалось скопировать ссылку")

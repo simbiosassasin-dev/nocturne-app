@@ -351,10 +351,14 @@ def run_desktop_checks():
         img = QImage(path)
         check(not img.isNull() and img.width() >= 370 and img.height() >= 390,
               f"скриншот читается QImage {img.width()}x{img.height()}")
-        small = img.scaled(48, 32)
+        # Полный семпл уменьшенной копии: шаг 4 по сетке 48×32 давал всего
+        # 96 точек и ложно признавал тёмный эмодзи-поповер «однотонным»
+        # (фон занимает большие площади). Порог 8 по-прежнему отсекает
+        # пустой/заливочный скриншот, а реальный UI даёт десятки цветов.
+        small = img.scaled(96, 64)
         colors = set()
-        for y in range(0, small.height(), 4):
-            for x in range(0, small.width(), 4):
+        for y in range(small.height()):
+            for x in range(small.width()):
                 colors.add(small.pixelColor(x, y).rgb())
         check(len(colors) >= 8, f"скриншот не однотонный ({len(colors)} цветов)")
 

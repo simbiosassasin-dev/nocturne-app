@@ -22,6 +22,22 @@ def packs_dir():
     return os.path.join(repo_root(), "assets", "packs")
 
 
+def stickers_dir():
+    """Этап 11: единый каталог стикерпаков с исходными нарезками
+    (например, assets/stickers/smile_play/). Старые паки живут в assets/packs/."""
+    return os.path.join(repo_root(), "assets", "stickers")
+
+
+def pack_roots():
+    """Каталоги, в которых реестр ищет <pack_id>/pack.json."""
+    roots = [packs_dir(), stickers_dir()]
+    # в собранном APK/кастомном NOCTURNE_HOME assets могут лежать рядом с данными
+    extra = os.path.join(paths.home_dir(), "assets", "stickers")
+    if os.path.isdir(extra) and extra not in roots:
+        roots.append(extra)
+    return roots
+
+
 def ui_dir():
     return os.path.join(repo_root(), "assets", "ui")
 
@@ -36,10 +52,14 @@ def load_packs(force=False):
     if _pack_cache is not None and not force:
         return copy.deepcopy(_pack_cache)
     packs = []
-    base = packs_dir()
-    if os.path.isdir(base):
+    seen_ids = set()
+    # Сначала классические assets/packs, затем assets/stickers (Этап 11).
+    for base in pack_roots():
+        if not os.path.isdir(base):
+            continue
         for name in sorted(os.listdir(base)):
-            meta_path = os.path.join(base, name, "pack.json")
+            pack_dir = os.path.join(base, name)
+            meta_path = os.path.join(pack_dir, "pack.json")
             if not os.path.isfile(meta_path):
                 continue
             try:
@@ -47,13 +67,16 @@ def load_packs(force=False):
                     meta = json.load(f)
             except Exception:
                 continue
+            pack_id = str(meta.get("id") or name)
+            if pack_id in seen_ids:
+                continue
             stickers = []
             for s in (meta.get("stickers") or []):
                 if not isinstance(s, dict):
                     continue
                 sid = str(s.get("id") or "")
                 fname = str(s.get("file") or (sid + ".png"))
-                path = os.path.join(base, name, fname)
+                path = os.path.join(pack_dir, fname)
                 if not sid or not os.path.isfile(path):
                     continue
                 stickers.append({
@@ -65,10 +88,12 @@ def load_packs(force=False):
                 })
             if not stickers:
                 continue
+            seen_ids.add(pack_id)
             packs.append({
-                "id": str(meta.get("id") or name),
+                "id": pack_id,
                 "name": str(meta.get("name") or name),
                 "count": len(stickers),
+                "free": bool(meta.get("free", False)),
                 "stickers": stickers,
             })
     _pack_cache = packs

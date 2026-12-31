@@ -24,6 +24,7 @@ from desktop.views import current_theme, label
 PACK_TABS = [
     ("hollow_smile_solo", "Соло"),
     ("hollow_smile_duo", "Дуэт"),
+    ("smile_play", "Smile Play"),
 ]
 
 EMOJI_TAB = "emoji"                   # особый «пак»: обычные эмодзи
@@ -33,13 +34,22 @@ _icon_cache = {}
 
 
 def packs_for_tabs():
-    """[(pack_id, имя, кол-во)] только для существующих паков."""
+    """[(pack_id, имя, кол-во)] для вкладок пикера.
+
+    Сначала — явный порядок PACK_TABS с короткими подписями, затем любые
+    дополнительные паки из реестра (чтобы новые наборы появлялись сами)."""
     known = {p["id"]: p for p in ar.load_packs()}
     out = []
+    seen = set()
     for pid, name in PACK_TABS:
         p = known.get(pid)
         if p:
             out.append((pid, name, p["count"]))
+            seen.add(pid)
+    for p in ar.load_packs():
+        if p["id"] not in seen:
+            out.append((p["id"], p["name"], p["count"]))
+            seen.add(p["id"])
     return out
 
 
