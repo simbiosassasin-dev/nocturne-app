@@ -1273,13 +1273,19 @@ class ProfilePage(BasePage):
                         eff.setOpacity(1.0)
                 rc = self._right_panel()
                 if rc is not None:
-                    rc.show()
+                    # Сначала возвращаем ограничения/непрозрачность, а видимость
+                    # ниже применяем с учётом панели сервисов (_col_visible).
                     rc.setMinimumWidth(0)
                     rc.setMaximumWidth(self._QWIDGET_MAX)
                     rc.setFixedWidth(int(getattr(self, "_right_width", 250) or 250))
                     eff = self._chrome_effects.get(id(rc))
                     if eff is not None:
                         eff.setOpacity(1.0)
+                try:
+                    self._apply_col_visibility()
+                except Exception:
+                    if rc is not None:
+                        rc.show()
                 self.reading_bar.hide()
                 self.reading_bar.setMaximumHeight(0)
                 if bar_eff is not None:
