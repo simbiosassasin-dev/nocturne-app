@@ -935,8 +935,15 @@ def run_desktop_checks():
                 colors.add(small.pixelColor(x, y).rgb())
         check(len(colors) >= 8, f"скриншот не пустой/не однотонный ({len(colors)} цветов)")
 
+    # Этап 9: close() перехватывается анимацией растворения (200 мс) —
+    # дожидаемся настоящего закрытия, чтобы не оставлять фоновые потоки.
     w.close()
-    pump(200)
+    deadline = time.time() + 3.0
+    while time.time() < deadline and not getattr(w, "_close_allowed", False):
+        pump(50)
+    check(getattr(w, "_close_allowed", False),
+          "окно Stage 8 корректно закрылось после анимации Stage 9")
+    pump(100)
 
 
 # ===========================================================================

@@ -9,7 +9,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
 from PySide6.QtCore import (Qt, QSize, QTimer, QProcess, QSettings, Signal,
-                            QObject)
+                            QObject, QPropertyAnimation, QEasingCurve)
 from PySide6.QtGui import (QColor, QIcon, QKeySequence, QLinearGradient, QPainter,
                            QPixmap, QShortcut)
 from PySide6.QtSvg import QSvgRenderer
@@ -41,11 +41,12 @@ class SidebarFrame(QFrame):
         super().paintEvent(ev)
         if self._bg is None or self._bg.isNull():
             return
-        t = themes.theme(store.load_prefs().get("theme", "gothic"))
+        t = themes.active_palette()
         p = QPainter(self)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         p.setClipRect(0, 0, self.width() - 1, self.height())
-        p.setOpacity(0.18)
+        # в светлой пергаментной теме фирменный арт делаем ещё деликатнее
+        p.setOpacity(0.10 if themes.active_mode() == themes.LIGHT_MODE else 0.18)
         pm = self._bg.scaled(self.size(), Qt.KeepAspectRatioByExpanding,
                              Qt.SmoothTransformation)
         p.drawPixmap((self.width() - pm.width()) // 2,
@@ -170,6 +171,14 @@ class MainWindow(QMainWindow):
         hl.addWidget(self.hub_bar)
         self.sync_dot = v.label("", "muted")
         hl.addWidget(self.sync_dot)
+        # Этап 9: переключатель тёмной/светлой темы (🌙 / ☀️)
+        self.btn_theme = QPushButton("☀️")
+        self.btn_theme.setObjectName("icon")
+        self.btn_theme.setFixedSize(40, 34)
+        self.btn_theme.setCursor(Qt.PointingHandCursor)
+        self.btn_theme.setToolTip("Переключить тёмную/светлую тему")
+        self.btn_theme.clicked.connect(self.toggle_theme)
+        hl.addWidget(self.btn_theme)
         right.addWidget(self.header)
 
         self.stack = QStackedWidget()
@@ -431,7 +440,7 @@ class MainWindow(QMainWindow):
     def _friends_nav_icon(self):
         """Векторная иконка «Друзья» для левого меню (цвет темы)."""
         path = os.path.join(assets_registry.ui_dir(), "icon_friends.svg")
-        t = themes.theme(store.load_prefs().get("theme", "gothic"))
+        t = themes.active_palette()
         dpr = self.devicePixelRatioF()
         pm = QPixmap(sticker_ui.svg_icon(path, t["bone"], 15, dpr))
         pm.setDevicePixelRatio(dpr)
@@ -486,9 +495,17 @@ class MainWindow(QMainWindow):
         self.sidebar.set_bg(pm)
 
     def apply_theme(self):
-        tid = store.load_prefs().get("theme", "gothic")
+        prefs = store.load_prefs()
+        tid = prefs.get("theme", "gothic")
+        mode = themes.active_mode()
         self.setStyleSheet(themes.qss(tid))
-        rune = store.load_prefs().get("rune") or "✦"
+        # кнопка-переключатель: иконка показывает тему, в которую переключимся
+        if hasattr(self, "btn_theme"):
+            self.btn_theme.setText("🌙" if mode == themes.LIGHT_MODE else "☀️")
+            self.btn_theme.setToolTip(
+                "Включить тёмную готическую тему" if mode == themes.LIGHT_MODE
+                else "Включить светлую пергаментную тему")
+        rune = prefs.get("rune") or "✦"
         self.brand_rune.setText(rune)
         self.cover.setText(rune)
         self._reload_sidebar_bg()
@@ -496,8 +513,34 @@ class MainWindow(QMainWindow):
         for page in self.pages.values():
             if hasattr(page, "refresh_theme"):
                 page.refresh_theme()
+        # Этап 9: эмодзи-ячейки перерисовываются в соответствии с режимом
+        try:
+            from desktop import sticker_ui
+            for btn in self.findChildren(sticker_ui.EmojiCellButton):
+                btn.update()
+        except Exception:
+            pass
         if hasattr(self.pages["settings"], "reload"):
             self.pages["settings"].reload()
+
+    def toggle_theme(self):
+        """Переключает dark ↔ light, сохраняет выбор в prefs.json и применяет QSS."""
+        new_mode = (themes.LIGHT_MODE if themes.active_mode() == themes.DARK_MODE
+                    else themes.DARK_MODE)
+        themes.set_mode(new_mode)
+        self.apply_theme()
+        try:
+            self.toast("Светлая тема включена" if new_mode == themes.LIGHT_MODE
+                       else "Тёмная тема включена")
+        except Exception:
+            pass
+        return new_mode
+
+    def set_theme_mode(self, mode):
+        """Программная установка режима темы (для тестов и настроек)."""
+        themes.set_mode(mode)
+        self.apply_theme()
+        return themes.active_mode()
 
     def reload_all(self):
         for page in self.pages.values():
@@ -631,10 +674,69 @@ class MainWindow(QMainWindow):
         for i, (key, _, _, _) in enumerate(self.page_order[:7], 1):
             sc(f"Ctrl+{i}", lambda _=False, k=key: self.select(k))
 
+    def _stop_audio_immediately(self):
+        """Мгновенно глушит звук mpv по IPC (не дожидаясь завершения процесса)."""
+        try:
+            player.mpv_send(["stop"])
+        except Exception:
+            pass
+        try:
+            player.set_pause(True)
+        except Exception:
+            pass
+
+    def _finish_close(self):
+        """Настоящее завершение после проигрывания анимации растворения."""
+        if getattr(self, "_close_allowed", False):
+            return
+        self._close_allowed = True
+        try:
+            player.stop()
+        except Exception:
+            pass
+        try:
+            self.manager.stop()
+        except Exception:
+            pass
+        try:
+            self.close()
+        except Exception:
+            pass
+
     def closeEvent(self, ev):
-        QSettings("Nocturne", "Nocturne").setValue("geometry", self.saveGeometry())
-        self.manager.stop()
-        super().closeEvent(ev)
+        # Повторное событие после завершения анимации — закрываемся по-настоящему.
+        if getattr(self, "_close_allowed", False):
+            QSettings("Nocturne", "Nocturne").setValue("geometry", self.saveGeometry())
+            try:
+                self.manager.stop()
+            except Exception:
+                pass
+            super().closeEvent(ev)
+            return
+        # Первое событие: перехватываем, сразу глушим звук и плавно (200 мс,
+        # OutCubic) растворяем окно. _is_closing защищает от двойного клика
+        # по крестику / повторного Ctrl+Q.
+        ev.ignore()
+        if getattr(self, "_is_closing", False):
+            return
+        self._is_closing = True
+        try:
+            QSettings("Nocturne", "Nocturne").setValue("geometry", self.saveGeometry())
+        except Exception:
+            pass
+        self._stop_audio_immediately()
+        try:
+            anim = QPropertyAnimation(self, b"windowOpacity", self)
+            anim.setDuration(200)
+            anim.setStartValue(float(self.windowOpacity()) if self.windowOpacity() > 0 else 1.0)
+            anim.setEndValue(0.0)
+            anim.setEasingCurve(QEasingCurve.OutCubic)
+            anim.finished.connect(self._finish_close)
+            self._fade_anim = anim  # защита от сборки мусора
+            anim.start()
+        except Exception:
+            # Если анимация недоступна — закрываемся сразу, без зависания.
+            self._finish_close()
 
 
 def main():

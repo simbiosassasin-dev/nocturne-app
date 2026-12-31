@@ -7,15 +7,17 @@ import os
 
 from PySide6.QtCore import (QEasingCurve, QByteArray, Property, QPointF,
                             QPropertyAnimation, QRectF, Qt, Signal)
-from PySide6.QtGui import (QColor, QFont, QFontDatabase, QPainter, QPen,
-                           QPixmap)
+from PySide6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QImage,
+                           QPainter, QPen, QPixmap)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLabel,
                                QPushButton, QScrollArea, QSizePolicy,
-                               QSpacerItem, QVBoxLayout, QWidget)
+                               QSpacerItem, QStyle, QStyleOptionButton,
+                               QVBoxLayout, QWidget)
 
 from core import assets_registry as ar
 from core import emoji as emoji_core
+from desktop import themes
 from desktop.views import current_theme, label
 
 # Порядок и подписи вкладок поповера/выборщика.
@@ -209,6 +211,123 @@ def emoji_grid_qss():
     """
 
 
+# --- Этап 9: готическая стилизация эмодзи в тёмной теме ---
+# В светлой теме эмодзи рисуются стандартным цветным шрифтом (яркий
+# Twemoji/Noto/Segoe). В тёмной — глиф рендерится в QImage и проходит
+# мягкую постобработку: насыщенность ~70% от исходной + лёгкий холодный
+# лунно-стальной оттенок, сохраняющий читаемость каждого смайлика.
+
+DARK_EMOJI_SATURATION = 0.70
+# Холодный готический оттенок (лунный свет / сталь собора).
+DARK_EMOJI_TINT = (150, 164, 193)
+DARK_EMOJI_TINT_STRENGTH = 0.12
+_EMOJI_GLYPH_CACHE = {}
+_EMOJI_DARK_PM_CACHE = {}
+
+
+def emoji_glyph_image(ch, size=96):
+    """Рендер цветного глифа эмодзи в прозрачный QImage (кэш по символу)."""
+    size = int(size)
+    key = (str(ch), size, emoji_font_family())
+    cached = _EMOJI_GLYPH_CACHE.get(key)
+    if cached is not None:
+        return cached
+    img = QImage(size, size, QImage.Format_RGBA8888)
+    img.fill(Qt.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    f = QFont(emoji_font_family())
+    f.setPixelSize(int(size * 0.80))
+    p.setFont(f)
+    p.drawText(QRectF(0, 0, size, size), Qt.AlignCenter, str(ch))
+    p.end()
+    _EMOJI_GLYPH_CACHE[key] = img
+    return img
+
+
+def stylize_emoji_image(img, saturation=DARK_EMOJI_SATURATION,
+                        tint=DARK_EMOJI_TINT,
+                        tint_strength=DARK_EMOJI_TINT_STRENGTH):
+    """Приглушает насыщенность и добавляет холодный готический оттенок.
+
+    Работает напрямую с байтами QImage (без numpy). Альфа-канал и контуры
+    глифа не трогаются — читаемость сохраняется. Возвращает НОВЫЙ QImage.
+    """
+    if not isinstance(img, QImage) or img.isNull():
+        return QImage()
+    w, h = img.width(), img.height()
+    bpl = img.bytesPerLine()
+    src = bytes(img.constBits())
+    data = bytearray(src)
+    tr, tg, tb = (int(c) for c in tint)
+    sat = max(0.0, min(1.0, float(saturation)))
+    k = max(0.0, min(0.6, float(tint_strength)))
+    for y in range(h):
+        row = y * bpl
+        for x in range(w):
+            i = row + x * 4
+            a = data[i + 3]
+            if a == 0:
+                continue
+            r = data[i]
+            g = data[i + 1]
+            b = data[i + 2]
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            sr = lum + sat * (r - lum)
+            sg = lum + sat * (g - lum)
+            sb = lum + sat * (b - lum)
+            # лёгкий холодный сдвиг каналов (меньше красного, больше синего)
+            sr *= 0.93
+            sg *= 0.99
+            sb *= 1.08
+            # готический лунно-стальной оттенок
+            sr = sr * (1.0 - k) + tr * k
+            sg = sg * (1.0 - k) + tg * k
+            sb = sb * (1.0 - k) + tb * k
+            data[i] = 0 if sr < 0 else (255 if sr > 255 else int(sr))
+            data[i + 1] = 0 if sg < 0 else (255 if sg > 255 else int(sg))
+            data[i + 2] = 0 if sb < 0 else (255 if sb > 255 else int(sb))
+    out = QImage(bytes(data), w, h, bpl, QImage.Format_RGBA8888)
+    return out.copy()  # отвязываем от временного bytes-буфера
+
+
+def image_mean_saturation(img):
+    """Средняя насыщенность непрозрачных пикселей (0..1) — для тестов."""
+    if not isinstance(img, QImage) or img.isNull():
+        return 0.0
+    w, h = img.width(), img.height()
+    bpl = img.bytesPerLine()
+    data = bytes(img.constBits())
+    total = 0.0
+    n = 0
+    for y in range(0, h, 2):
+        row = y * bpl
+        for x in range(0, w, 2):
+            i = row + x * 4
+            if data[i + 3] < 24:
+                continue
+            r, g, b = data[i] / 255.0, data[i + 1] / 255.0, data[i + 2] / 255.0
+            mx, mn = max(r, g, b), min(r, g, b)
+            total += 0.0 if mx <= 1e-6 else (mx - mn) / mx
+            n += 1
+    return total / n if n else 0.0
+
+
+def dark_emoji_pixmap(ch, size=64):
+    """Кэшированная стилизованная иконка эмодзи для тёмной темы."""
+    size = int(size)
+    key = (str(ch), size)
+    pm = _EMOJI_DARK_PM_CACHE.get(key)
+    if pm is not None and not pm.isNull():
+        return pm
+    styled = stylize_emoji_image(emoji_glyph_image(ch, 96))
+    pm = QPixmap.fromImage(styled).scaled(
+        size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    _EMOJI_DARK_PM_CACHE[key] = pm
+    return pm
+
+
 class EmojiCellButton(QPushButton):
     """Ячейка эмодзи: настоящий текст с цветным эмодзи-шрифтом.
 
@@ -230,6 +349,31 @@ class EmojiCellButton(QPushButton):
         self.setFocusPolicy(Qt.NoFocus)
         self.clicked.connect(lambda _checked=False:
                              self.chosen.emit(EMOJI_TAB, self._ch))
+
+    def _dark_mode(self):
+        try:
+            return themes.active_mode() == themes.DARK_MODE
+        except Exception:
+            return True
+
+    def paintEvent(self, ev):
+        if not self._dark_mode():
+            # Светлая тема: стандартный яркий цветной глиф шрифта (Twemoji и т.п.).
+            return super().paintEvent(ev)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        # Штатная панель кнопки (фон/ховер/нажатие из QSS), но без текста:
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        opt.text = ""
+        opt.icon = QIcon()
+        self.style().drawControl(QStyle.CE_PushButton, opt, p, self)
+        pm = dark_emoji_pixmap(self._ch, 72)
+        g = max(18, min(self.width(), self.height()) - 12)
+        target = QRectF((self.width() - g) / 2.0, (self.height() - g) / 2.0, g, g)
+        p.drawPixmap(target, pm, QRectF(0, 0, pm.width(), pm.height()))
+        p.end()
 
 
 class StickerButton(QWidget):

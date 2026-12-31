@@ -65,9 +65,11 @@ def card(obj="card"):
 
 
 def current_theme():
-    """Палитра активной темы (для кастомной отрисовки виджетов)."""
-    from core.themes import theme
-    return theme(store.load_prefs().get("theme", "gothic"))
+    """Палитра активной темы (для кастомной отрисовки виджетов).
+
+    Этап 9: учитывает переключатель dark/light (prefs.theme_mode) и
+    возвращает полную палитру нужного режима."""
+    return themes.active_palette()
 
 
 def make_table(headers, stretch_col=1):

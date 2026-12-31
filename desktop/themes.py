@@ -1,9 +1,100 @@
-"""Палитры Nocturne и генератор QSS для нативного десктопного окна."""
+"""Палитры Nocturne и генератор QSS для нативного десктопного окна.
+
+Этап 9: два полноценных режима оформления — фирменная тёмная тема
+Nocturne (dark) и мягкая светлая «пергамент/алебастр» (light) с тёмным
+текстом и бордово-золотыми акцентами. Выбранный режим хранится в
+prefs.json (ключ ``theme_mode``) и применяется мгновенно ко всему окну.
+"""
 from core.themes import THEMES, RUNES, theme
 
+DARK_MODE = "dark"
+LIGHT_MODE = "light"
+DEFAULT_MODE = DARK_MODE
 
-def qss(theme_id):
-    t = theme(theme_id)
+# Тёплая пергаментно-алебастровая светлая палитра (нейтральные тона).
+# Текст — тёмный эспрессо; никакого резкого чисто-белого фона.
+LIGHT_NEUTRAL = {
+    "ink": "#ECE2CE",      # фон окна — состаренный пергамент
+    "panel": "#F8F1E1",    # карточки — алебастр / тёплые сливки
+    "panel2": "#F0E6D2",   # приподнятые поля, кнопки
+    "bone": "#2C211B",     # основной текст — тёмный эспрессо
+    "ash": "#6E6055",      # приглушённый текст — тёплый тауп
+}
+
+# Акценты светлой темы для каждой из четырёх цветовых схем.
+# Фирменная «gothic» — бордо и античное золото; остальные — приглушённые
+# варианты собственных акцентов, чтобы светлая тема оставалась мягкой.
+LIGHT_ACCENTS = {
+    "gothic":    {"gold": "#8A6420", "blood": "#7E2434", "glow": "#E2D0BA",
+                  "on_accent": "#FBF3E0"},
+    "cathedral": {"gold": "#44586F", "blood": "#33506B", "glow": "#D5DEE7",
+                  "on_accent": "#F4F8FC"},
+    "velvet":    {"gold": "#774C9E", "blood": "#6C2D84", "glow": "#E1D3EB",
+                  "on_accent": "#FAF3FF"},
+    "emerald":   {"gold": "#4B6E37", "blood": "#2E5B43", "glow": "#D5E3D1",
+                  "on_accent": "#F3FAF0"},
+}
+
+# Текст на тёмных/насыщенных акцентных кнопках (в тёмной теме совпадает
+# с основным светлым текстом).
+_DARK_ON_ACCENT = "#F2E7DB"
+
+_MODE_CACHE = None
+
+
+def active_mode():
+    """Текущий режим оформления ('dark' | 'light'), с кэшем после первого чтения."""
+    global _MODE_CACHE
+    if _MODE_CACHE in (DARK_MODE, LIGHT_MODE):
+        return _MODE_CACHE
+    m = DEFAULT_MODE
+    try:
+        from core import store
+        m = str(store.load_prefs().get("theme_mode") or DEFAULT_MODE).strip().lower()
+    except Exception:
+        pass
+    _MODE_CACHE = m if m in (DARK_MODE, LIGHT_MODE) else DEFAULT_MODE
+    return _MODE_CACHE
+
+
+def set_mode(mode, persist=True):
+    """Переключает режим и (по умолчанию) сохраняет его в prefs.json."""
+    global _MODE_CACHE
+    m = LIGHT_MODE if str(mode or "").strip().lower() == LIGHT_MODE else DARK_MODE
+    _MODE_CACHE = m
+    if persist:
+        try:
+            from core import store
+            store.save_prefs({"theme_mode": m})
+        except Exception:
+            pass
+    return m
+
+
+def active_palette(theme_id=None):
+    """Полная палитра для QSS и кастомной отрисовки (с учётом dark/light)."""
+    tid = theme_id
+    if tid is None:
+        try:
+            from core import store
+            tid = store.load_prefs().get("theme", "gothic")
+        except Exception:
+            tid = "gothic"
+    if active_mode() == LIGHT_MODE:
+        pal = dict(LIGHT_NEUTRAL)
+        pal.update(dict(LIGHT_ACCENTS.get(tid) or LIGHT_ACCENTS["gothic"]))
+        pal["name"] = "Светлая"
+        pal["desc"] = "Пергамент, бордо и античное золото"
+        return pal
+    pal = dict(theme(tid))
+    pal.setdefault("on_accent", _DARK_ON_ACCENT)
+    return pal
+
+
+def qss(theme_id=None, mode=None):
+    if mode is not None and str(mode).lower() != active_mode():
+        set_mode(mode, persist=False)
+    t = active_palette(theme_id)
     return f"""
 QWidget {{
     background: {t['ink']};
@@ -81,7 +172,7 @@ QPushButton {{
     min-height: 20px;
 }}
 QPushButton:hover {{ border-color: {t['gold']}; background: {t['glow']}; }}
-QPushButton:pressed {{ background: {t['blood']}; }}
+QPushButton:pressed {{ background: {t['blood']}; color: {t['on_accent']}; }}
 QPushButton:disabled {{ color: {t['ash']}; border-color: {t['panel2']}; }}
 QPushButton#nav {{
     background: transparent; border: 1px solid transparent;
@@ -93,10 +184,10 @@ QPushButton#navActive {{
     color: {t['gold']}; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 600;
 }}
 QPushButton#primary {{
-    background: {t['blood']}; border: 1px solid {t['gold']}; color: {t['bone']}; font-weight: 600;
+    background: {t['blood']}; border: 1px solid {t['gold']}; color: {t['on_accent']}; font-weight: 600;
 }}
 QPushButton#primary:hover {{ background: {t['gold']}; color: {t['ink']}; }}
-QPushButton#play {{ background: {t['blood']}; border: 1px solid {t['gold']}; color: {t['bone']}; font-size: 16px; }}
+QPushButton#play {{ background: {t['blood']}; border: 1px solid {t['gold']}; color: {t['on_accent']}; font-size: 16px; }}
 QPushButton#icon {{
     background: transparent; border: 1px solid {t['glow']}; border-radius: 8px;
     padding: 6px 10px; min-width: 32px;
@@ -261,4 +352,13 @@ QFrame#colRow {{
 }}
 QFrame#colRow:hover {{ background: {t['panel2']}; border-color: {t['gold']}; }}
 QWidget#rightCol {{ background: transparent; border: none; }}
+QMenu {{
+    background: {t['panel']}; color: {t['bone']};
+    border: 1px solid {t['glow']}; border-radius: 8px; padding: 4px;
+}}
+QMenu::item {{ padding: 6px 20px 6px 14px; border-radius: 6px; color: {t['bone']}; }}
+QMenu::item:selected {{ background: {t['glow']}; color: {t['gold']}; }}
+QMenu::separator {{ height: 1px; background: {t['glow']}; margin: 4px 8px; }}
+QCheckBox {{ color: {t['bone']}; spacing: 7px; background: transparent; }}
+QRadioButton {{ color: {t['bone']}; spacing: 7px; background: transparent; }}
 """
