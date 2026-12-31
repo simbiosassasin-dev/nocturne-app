@@ -204,8 +204,9 @@ def run_flet_checks():
         check(False, f"импорт phone.ui с flet: {exc!r}")
         return
     check(hasattr(fui, "NocturneApp"), "NocturneApp импортируется")
-    check(len(fui.TAB_ICONS) == len(fui.TABS) == 8,
-          "иконки NavigationBar заданы для всех 8 вкладок (включая «Ленту» Этапа 8)")
+    check(len(fui.TAB_ICONS) == len(fui.TABS) and len(fui.TABS) >= 8,
+          f"иконки NavigationBar заданы для всех {len(fui.TABS)} вкладок "
+          "(«Лента» Этапа 8, «Сервисы» Этапа 10)")
     check(fui.PROFILE_SIDE_WIDTH >= 280,
           f"ширина боковой колонки Flet {fui.PROFILE_SIDE_WIDTH} ≥ 280")
     check(hasattr(fui.NocturneApp, "_on_resize"), "есть обработчик page resize")

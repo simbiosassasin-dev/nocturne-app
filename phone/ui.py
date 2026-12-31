@@ -14,7 +14,8 @@ import time
 
 import flet as ft
 
-from core import (feed, layout as layout_mod, paths, player, search as search_mod,
+from core import (assets_registry as ar, emoji as emoji_core, feed,
+                  layout as layout_mod, paths, player, search as search_mod,
                   store, sync as sync_mod, themes)
 
 try:
@@ -37,6 +38,7 @@ TABS = [
     ("playlists", "Плейлисты", "≡"),
     ("profile", "Профиль", "☥"),
     ("feed", "Лента", "◌"),
+    ("services", "Сервисы", "❖"),
     ("sync", "Синхронизация", "⇄"),
 ]
 
@@ -49,8 +51,26 @@ TAB_ICONS = {
     "playlists": ft.Icons.LIBRARY_MUSIC,
     "profile": ft.Icons.PERSON,
     "feed": ft.Icons.DYNAMIC_FEED,
+    "services": ft.Icons.APPS,
     "sync": ft.Icons.SYNC,
 }
+
+# Компактные мобильные сервисы (Этап 10): вместо QtWebEngine-панелей ПК
+# на телефоне — лёгкие карточки, открывающие мобильные веб-версии.
+MOBILE_SERVICES = [
+    {"id": "vk", "name": "ВКонтакте", "glyph": "VK",
+     "desc": "Музыка, клипы и сообщества vk.com", "url": "https://m.vk.com/",
+     "color": "#4C75A3"},
+    {"id": "telegram", "name": "Telegram", "glyph": "✈",
+     "desc": "Каналы и чаты, веб-версия Telegram", "url": "https://web.telegram.org/",
+     "color": "#37AEE2"},
+    {"id": "youtube", "name": "YouTube", "glyph": "▶",
+     "desc": "Клипы и полные треки на m.youtube.com", "url": "https://m.youtube.com/",
+     "color": "#FF4444"},
+    {"id": "ytmusic", "name": "YouTube Music", "glyph": "♫",
+     "desc": "Музыкальные подборки и релизы", "url": "https://music.youtube.com/",
+     "color": "#C84242"},
+]
 
 PROFILE_SECTIONS = [
     ("profile", "Профиль", "☥"),
@@ -188,7 +208,9 @@ class NocturneApp:
             theme_id = "cathedral"
             store.save_prefs({"theme": theme_id})
         self._theme_id = theme_id
-        self._palette = themes.theme(theme_id)
+        # Этап 10: режим dark/light (пергаментная светлая палитра — в core.themes)
+        self._theme_mode = themes.active_mode()
+        self._palette = themes.active_palette(theme_id)
 
         self.fav_genres = str(raw_prefs["favGenres"]) if "favGenres" in raw_prefs else DEFAULT_FAV_GENRES
         self.fav_artists = str(raw_prefs["favArtists"]) if "favArtists" in raw_prefs else DEFAULT_FAV_ARTISTS
@@ -244,6 +266,11 @@ class NocturneApp:
         self.story_track_on = True
         self.story_view = None          # {"author_id", "index"} открытого просмотра
         self.comment_drafts = {}
+        # --- Этап 10: мобильный пикер стикеров/эмодзи и полноэкранный просмотр ---
+        self.sticker_picker_target = None   # "feed" | "story" | None
+        self.sticker_picker_tab = "hollow_smile_solo"
+        self._story_overlay = None          # ft.Container в page.overlay (реальное приложение)
+        self._phone_metrics = layout_mod.phone_metrics(getattr(page, "width", 0) or 0)
         # Имя/Фамилия профиля (сохраняются через profile_cards.save_name)
         _prof = store.load_profile()
         self.first_name = str(_prof.get("first_name") or "")
@@ -294,7 +321,8 @@ class NocturneApp:
         page.padding = 0
         page.spacing = 0
         page.bgcolor = t["ink"]
-        page.theme_mode = ft.ThemeMode.DARK
+        page.theme_mode = (ft.ThemeMode.LIGHT if self._theme_mode == themes.LIGHT_MODE
+                          else ft.ThemeMode.DARK)
         try:
             page.theme = ft.Theme(color_scheme_seed=t["gold"])
         except Exception:
@@ -334,10 +362,23 @@ class NocturneApp:
             on_click=lambda e: self.switch_tab("profile"),
             padding=ft.Padding(0, 0, 6, 0),
         )
+        # Этап 10: компактный переключатель dark/light в шапке
+        self.theme_mode_btn = ft.Container(
+            content=ft.Text("☀️" if self._theme_mode == themes.DARK_MODE else "🌙",
+                            size=16, text_align=ft.TextAlign.CENTER),
+            width=38, height=38,
+            alignment=ft.Alignment(0, 0),
+            border_radius=12,
+            bgcolor=hexrgba(t["panel2"], 0.72),
+            border=ft.Border.all(1, hexrgba(t["gold"], 0.30)),
+            on_click=self._on_toggle_theme,
+            tooltip="Переключить тёмную/светлую тему",
+        )
         self.header = ft.Container(
             content=ft.Row([
                 self.header_identity,
                 self.header_status_box,
+                self.theme_mode_btn,
             ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             padding=ft.Padding(14, 12, 14, 12),
             border_radius=16,
@@ -439,6 +480,7 @@ class NocturneApp:
         mode = layout_mod.flet_mode(width)
         changed = mode != self.layout_mode
         self.layout_mode = mode
+        self._phone_metrics = layout_mod.phone_metrics(width)
         if changed:
             self._apply_layout()
         self.request_redraw(force=True)
@@ -446,11 +488,25 @@ class NocturneApp:
     def _apply_layout(self):
         """Переключение между мобильной и планшетной раскладкой:
         мобильная — верхние вкладки скрыты, закреплены мини-плеер
-        и нижняя навигация (NavigationBar) над SafeArea."""
+        и нижняя навигация (NavigationBar) над SafeArea.
+
+        Этап 10: дополнительно ужаты отступы на 360 dp (compact), чтобы
+        карточки и поля не вызывали горизонтального переполнения."""
         mobile = self.layout_mode == "mobile"
         self.tabs_box.visible = not mobile
         self.nav_bar.visible = mobile
         self.mini_player.visible = mobile
+        m = getattr(self, "_phone_metrics", None) or layout_mod.phone_metrics(
+            390 if mobile else 800)
+        try:
+            self.body_box.padding = ft.Padding(
+                m["gutter"], 6, m["gutter"], 14)
+        except Exception:
+            pass
+        try:
+            self.nav_bar.height = m["nav_height"]
+        except Exception:
+            pass
         self._sync_nav_index()
 
     def _sync_nav_index(self):
@@ -474,6 +530,9 @@ class NocturneApp:
             on_change=self._on_nav_change,
             bgcolor=t["panel"],
             elevation=6,
+            # На узких экранах (360 dp) показываем подпись только выбранной
+            # вкладки — 9 направлений не переполняют нижнюю панель.
+            label_behavior=ft.NavigationBarLabelBehavior.ONLY_SHOW_SELECTED,
         )
 
     def _on_nav_change(self, e):
@@ -643,6 +702,55 @@ class NocturneApp:
             begin=ft.Alignment(-1, -1), end=ft.Alignment(1, 1),
             colors=[t["glow"], t["panel"], t["ink"]],
         )
+        btn = getattr(self, "theme_mode_btn", None)
+        if btn is not None:
+            try:
+                btn.content.value = "☀️" if self._theme_mode == themes.DARK_MODE else "🌙"
+                btn.bgcolor = hexrgba(t["panel2"], 0.72)
+                btn.border = ft.Border.all(1, hexrgba(t["gold"], 0.30))
+            except Exception:
+                pass
+
+    # --- Этап 10: переключатель dark / light (пергаментная палитра) ---
+
+    def _on_toggle_theme(self, e=None):
+        self.toggle_theme()
+
+    def toggle_theme(self):
+        new_mode = (themes.LIGHT_MODE if self._theme_mode == themes.DARK_MODE
+                    else themes.DARK_MODE)
+        return self.set_theme_mode(new_mode)
+
+    def set_theme_mode(self, mode):
+        mode = themes.set_mode(mode)  # сохраняет theme_mode в prefs.json
+        self._theme_mode = mode
+        self._palette = themes.active_palette(self._theme_id)
+        t = self._colors()
+        try:
+            self.page.bgcolor = t["ink"]
+            self.page.theme_mode = (ft.ThemeMode.LIGHT if mode == themes.LIGHT_MODE
+                                   else ft.ThemeMode.DARK)
+            self.page.theme = ft.Theme(color_scheme_seed=t["gold"])
+        except Exception:
+            pass
+        nav = getattr(self, "nav_bar", None)
+        if nav is not None:
+            try:
+                nav.bgcolor = t["panel"]
+            except Exception:
+                pass
+        btn = getattr(self, "theme_mode_btn", None)
+        if btn is not None:
+            try:
+                btn.content.value = "🌙" if mode == themes.LIGHT_MODE else "☀️"
+                btn.bgcolor = hexrgba(t["panel2"], 0.72)
+                btn.border = ft.Border.all(1, hexrgba(t["gold"], 0.30))
+            except Exception:
+                pass
+        self.toast("Светлая пергаментная тема" if mode == themes.LIGHT_MODE
+                   else "Тёмная готическая тема")
+        self.request_redraw(force=True)
+        return mode
 
     def _update_live(self, st):
         if self._seeking:
@@ -725,6 +833,8 @@ class NocturneApp:
             return self._tab_profile(st, q)
         if self.tab == "feed":
             return self._tab_feed(st, q)
+        if self.tab == "services":
+            return self._tab_services()
         return self._tab_sync()
 
     # --- общие виджеты ---
@@ -1499,6 +1609,23 @@ class NocturneApp:
 
     def _tab_prefs(self):
         t = self._colors()
+        # Этап 10: переключатель тёмной/светлой (пергаментной) темы
+        is_light = self._theme_mode == themes.LIGHT_MODE
+        theme_card = self._card(ft.Column([
+            self._card_head(ft.Icons.DARK_MODE if not is_light else ft.Icons.LIGHT_MODE,
+                            "Оформление"),
+            ft.Row([
+                ft.Column([
+                    ft.Text("Светлая пергаментная тема" if is_light else "Тёмная готическая тема",
+                            size=13, weight=ft.FontWeight.W_700, color=t["bone"]),
+                    self._muted("Бордо и античное золото на тёплом пергаменте"
+                                if is_light else "Фирменный тёмный фон Nocturne",
+                                size=11, max_lines=2),
+                ], spacing=2, expand=True),
+                self._btn("🌙 Тёмная" if is_light else "☀️ Светлая",
+                          self._on_toggle_theme, tone="gold", height=38, text_size=11),
+            ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ], spacing=8), pad=13, border_color=hexrgba(t["gold"], 0.24))
         genres_field = self._input(
             value=self.fav_genres, placeholder="фонк, рок, джаз...",
             on_change=self._on_fav_genres_change, height=44, text_size=13,
@@ -1507,7 +1634,7 @@ class NocturneApp:
             value=self.fav_artists, placeholder="Исполнитель 1, Исполнитель 2...",
             on_change=self._on_fav_artists_change, height=44, text_size=13,
         )
-        out = [self._card(ft.Column([
+        out = [theme_card, self._card(ft.Column([
             self._section("Предпочтения"),
             self._muted(
                 "Укажи любимые жанры и исполнителей. Они появятся как быстрые кнопки на вкладке Поиск.",
@@ -1675,11 +1802,13 @@ class NocturneApp:
         idx = max(0, min(int(index), len(stories) - 1))
         feed.mark_story_viewed(stories[idx]["id"])
         self.story_view = {"author_id": str(author_id), "index": idx}
+        self._present_story_overlay()
         self._safe_redraw()
         return self.story_view
 
     def _feed_close_story_view(self, e=None):
         self.story_view = None
+        self._dismiss_story_overlay()
         self._safe_redraw()
 
     def _feed_story_step(self, delta, e=None):
@@ -1689,6 +1818,7 @@ class NocturneApp:
         stories = feed.active_stories(sv.get("author_id"))
         if not stories:
             self.story_view = None
+            self._dismiss_story_overlay()
             self._safe_redraw()
             return None
         idx = int(sv.get("index") or 0) + int(delta)
@@ -1696,10 +1826,12 @@ class NocturneApp:
             idx = 0
         if idx >= len(stories):
             self.story_view = None
+            self._dismiss_story_overlay()
             self._safe_redraw()
             return None
         feed.mark_story_viewed(stories[idx]["id"])
         self.story_view = {"author_id": sv["author_id"], "index": idx}
+        self._present_story_overlay()
         self._safe_redraw()
         return self.story_view
 
@@ -1808,6 +1940,100 @@ class NocturneApp:
         self.toast("Статус ритуала в ленте")
         self._safe_redraw()
 
+    # --- Этап 10: мобильный пикер стикеров Hollow Smile и эмодзи ---
+
+    def _open_sticker_picker(self, target, e=None):
+        self.sticker_picker_target = str(target or "feed")
+        if self.sticker_picker_tab not in ("hollow_smile_solo",
+                                          "hollow_smile_duo", "emoji"):
+            self.sticker_picker_tab = "hollow_smile_solo"
+        self._safe_redraw()
+
+    def _close_sticker_picker(self, e=None):
+        self.sticker_picker_target = None
+        self._safe_redraw()
+
+    def _set_sticker_picker_tab(self, tab, e=None):
+        self.sticker_picker_tab = str(tab)
+        self._safe_redraw()
+
+    def _pick_sticker_item(self, pack=None, sid=None, emoji=None):
+        target = self.sticker_picker_target or "feed"
+        if emoji is not None:
+            if target == "story":
+                self.story_text_draft = (getattr(self, "story_text_draft", "") or "") + emoji
+            else:
+                self.feed_draft = (getattr(self, "feed_draft", "") or "") + emoji
+        else:
+            st = {"pack": str(pack), "id": str(sid)}
+            if target == "story":
+                self.story_sticker = st
+            else:
+                self.feed_sticker = st
+        self.sticker_picker_target = None
+        self.toast("Стикер добавлен" if emoji is None else "Эмодзи добавлен в текст")
+        self._safe_redraw()
+
+    def _sticker_picker_panel(self):
+        """Нижняя мобильная панель выбора: два пака Hollow Smile + эмодзи."""
+        t = self._colors()
+        tab = self.sticker_picker_tab or "hollow_smile_solo"
+        tab_defs = [("hollow_smile_solo", "Соло"),
+                    ("hollow_smile_duo", "Дуэт"),
+                    ("emoji", "Эмодзи")]
+        tabs = []
+        for tid, lbl in tab_defs:
+            on = tab == tid
+            tabs.append(ft.Container(
+                content=ft.Text(lbl, size=11, no_wrap=True,
+                                color=t["gold"] if on else t["ash"],
+                                weight=ft.FontWeight.W_700 if on else ft.FontWeight.NORMAL),
+                padding=ft.Padding.symmetric(horizontal=12, vertical=7),
+                border_radius=11,
+                bgcolor=hexrgba(t["blood"], 0.26) if on else hexrgba(t["panel2"], 0.7),
+                border=ft.Border.all(1, hexrgba(t["gold"], 0.5) if on
+                                     else hexrgba(t["ash"], 0.2)),
+                on_click=lambda e, k=tid: self._set_sticker_picker_tab(k),
+            ))
+        cells = []
+        if tab == "emoji":
+            for ch in emoji_core.all_emojis()[:131]:
+                cells.append(ft.Container(
+                    content=ft.Text(ch, size=21, text_align=ft.TextAlign.CENTER),
+                    width=42, height=42, border_radius=10,
+                    alignment=ft.Alignment(0, 0),
+                    on_click=lambda e, c=ch: self._pick_sticker_item(emoji=c),
+                ))
+            grid = ft.Row(cells, wrap=True, spacing=2, run_spacing=2)
+        else:
+            items = [s for s in ar.all_stickers() if s.get("pack") == tab]
+            for s in items:
+                img = self._flet_image(s.get("path"), height=58, fit=ft.BoxFit.CONTAIN)
+                cells.append(ft.Container(
+                    content=img or ft.Text("✦", size=26, color=t["gold"]),
+                    width=74, height=74, border_radius=12,
+                    padding=4, alignment=ft.Alignment(0, 0),
+                    bgcolor=hexrgba(t["panel2"], 0.55),
+                    border=ft.Border.all(1, hexrgba(t["gold"], 0.16)),
+                    on_click=lambda e, p=s["pack"], i=s["id"]:
+                        self._pick_sticker_item(p, i),
+                ))
+            grid = ft.Row(cells, wrap=True, spacing=6, run_spacing=6)
+        return self._card(ft.Column([
+            ft.Row([
+                ft.Text("Стикеры Hollow Smile", size=13, weight=ft.FontWeight.W_700,
+                        color=t["gold"], expand=True),
+                self._icon_btn(ft.Icons.CLOSE, self._close_sticker_picker,
+                               size=32, icon_size=16),
+            ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            ft.Row(tabs, spacing=6, scroll=ft.ScrollMode.AUTO),
+            ft.Container(
+                content=ft.Column([grid], scroll=ft.ScrollMode.AUTO),
+                height=248,
+                padding=ft.Padding(2, 4, 2, 2),
+            ),
+        ], spacing=9), pad=12, border_color=hexrgba(t["gold"], 0.4))
+
     def _stories_strip_flet(self):
         t = self._colors()
         compact = getattr(self, "layout_mode", "mobile") == "mobile"
@@ -1881,9 +2107,18 @@ class NocturneApp:
         att = []
         if getattr(self, "story_image", None):
             att.append(ft.Text("🖼 Фото прикреплено", size=11, color=t["gold"]))
-        if getattr(self, "story_sticker", None):
-            att.append(ft.Text("✦ Стикер Hollow Smile", size=11, color=t["gold"]))
-        return self._card(ft.Column([
+        st_sel = getattr(self, "story_sticker", None)
+        if st_sel:
+            att.append(ft.Row([
+                ft.Text("✦ Стикер: " + str(st_sel.get("id") or "Hollow Smile"),
+                        size=11, color=t["gold"], expand=True, max_lines=1,
+                        overflow=ft.TextOverflow.ELLIPSIS),
+                self._btn("✕ убрать",
+                          lambda e: (setattr(self, "story_sticker", None),
+                                     self._safe_redraw()),
+                          tone="muted", height=28, text_size=10),
+            ], spacing=6))
+        cols = [
             self._card_head(ft.Icons.AUTO_STORIES, "Новая история на 24 часа",
                             actions=[self._icon_btn(ft.Icons.CLOSE, self._feed_close_story_form,
                                                     size=32, icon_size=16)]),
@@ -1895,20 +2130,223 @@ class NocturneApp:
                         max_length=feed.STORY_MAX_TEXT, height=42),
             ft.Row([
                 self._btn("Фото…", self._pick_story_image, tone="plain", height=34, text_size=11),
-                self._btn("Стикер Hollow Smile",
-                          lambda e: (setattr(self, "story_sticker", dict(feed.DEFAULT_STORY_STICKER)),
-                                     self._safe_redraw()),
+                self._btn("Стикер / эмодзи",
+                          lambda e: self._open_sticker_picker("story"),
                           tone="gold", height=34, text_size=11),
             ], spacing=6, wrap=True),
             ft.Checkbox(label="Трек сейчас («Слушает сейчас…», без аудио)",
                         value=bool(getattr(self, "story_track_on", True)),
                         on_change=lambda e: setattr(self, "story_track_on", bool(e.control.value)),
                         label_style=ft.TextStyle(size=11, color=t["ash"])),
-            ft.Row(att, spacing=10, wrap=True) if att else ft.Container(height=0),
+            ft.Column(att, spacing=4) if att else ft.Container(height=0),
             self._btn("Опубликовать историю",
                       lambda e: self.publish_story_from_form(),
                       tone="primary", height=40, bold=True),
-        ], spacing=8))
+        ]
+        form = self._card(ft.Column(cols, spacing=8))
+        if getattr(self, "sticker_picker_target", None) == "story":
+            return ft.Column([form, self._sticker_picker_panel()], spacing=8)
+        return form
+
+    # --- Этап 10: полноэкранный мобильный просмотрщик историй ---
+
+    def _ensure_story_overlay(self):
+        """Лениво создаёт полноэкранный слой в page.overlay (реальное Flet-приложение)."""
+        host = getattr(self, "_story_overlay", None)
+        if host is not None:
+            return host
+        try:
+            host = ft.Container(
+                visible=False, left=0, top=0, right=0, bottom=0,
+                bgcolor="#0B0709",
+                content=ft.Container(),
+            )
+            self.page.overlay.append(host)
+            self._story_overlay = host
+            return host
+        except Exception:
+            return None
+
+    def _present_story_overlay(self):
+        view = self._story_fullscreen_flet()
+        host = self._ensure_story_overlay()
+        if host is None or view is None:
+            return False
+        try:
+            host.content = view
+            host.visible = True
+            self.page.update()
+            return True
+        except Exception:
+            return False
+
+    def _dismiss_story_overlay(self):
+        host = getattr(self, "_story_overlay", None)
+        if host is None:
+            return
+        try:
+            host.visible = False
+            host.content = ft.Container()
+            self.page.update()
+        except Exception:
+            pass
+
+    def _feed_story_sticker_react(self, story_id, pack, sid):
+        try:
+            feed.react_to_story(story_id, sticker={"pack": pack, "id": sid})
+        except Exception:
+            pass
+        # обновляем и оверлей, и встроенную карточку
+        self._present_story_overlay()
+        self._safe_redraw()
+
+    def _story_fullscreen_flet(self):
+        """Полноэкранный просмотр: прогресс сверху, тапы по левой/правой
+        частям экрана, быстрые реакции (эмодзи + стикеры Hollow Smile) и ответ."""
+        t = self._colors()
+        sv = getattr(self, "story_view", None)
+        if not sv:
+            return None
+        stories = feed.active_stories(sv.get("author_id"))
+        if not stories:
+            return None
+        idx = max(0, min(int(sv.get("index") or 0), len(stories) - 1))
+        s = stories[idx]
+        sid = s["id"]
+        n = len(stories)
+
+        # --- верхний прогресс: сегменты + общий ProgressBar ---
+        segments = []
+        for i in range(n):
+            frac = 1.0 if i < idx else (0.5 if i == idx else 0.0)
+            segments.append(ft.Container(
+                expand=True, height=3, border_radius=2,
+                bgcolor=hexrgba(t["gold"], 0.95) if i <= idx else hexrgba(t["ash"], 0.30),
+            ))
+        progress = ft.ProgressBar(
+            value=round((idx + 1) / float(n), 3), color=t["gold"],
+            bgcolor=hexrgba(t["ash"], 0.25), height=3)
+
+        head = ft.Row([
+            ft.Column([
+                ft.Text(str(s.get("author") or sv.get("author_id")), size=14,
+                        weight=ft.FontWeight.W_700, color=t["bone"], max_lines=1,
+                        overflow=ft.TextOverflow.ELLIPSIS),
+                self._muted(_story_left_label(s), size=10),
+            ], spacing=1, expand=True),
+            ft.Text(f"{idx + 1}/{n}", size=11, color=t["gold"]),
+            self._icon_btn(ft.Icons.CLOSE, self._feed_close_story_view,
+                           size=36, icon_size=18),
+        ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+        # --- медиа/текст/стикер/трек ---
+        media = []
+        img = self._flet_image(s.get("image"), height=360, fit=ft.BoxFit.CONTAIN)
+        if img is not None:
+            media.append(img)
+        else:
+            st = s.get("sticker")
+            st_img = None
+            if st:
+                try:
+                    p = ar.sticker_path(str(st.get("pack") or ""), str(st.get("id") or ""))
+                    st_img = self._flet_image(p, height=150, fit=ft.BoxFit.CONTAIN)
+                except Exception:
+                    st_img = None
+            media.append(ft.Container(
+                content=st_img or ft.Text("✦", size=64, color=t["gold"],
+                                          text_align=ft.TextAlign.CENTER),
+                height=190, alignment=ft.Alignment(0, 0)))
+        if s.get("text"):
+            media.append(ft.Text(str(s["text"]), size=15, color=t["bone"],
+                                 text_align=ft.TextAlign.CENTER))
+        if s.get("track_label"):
+            media.append(ft.Text("♫ " + str(s["track_label"]), size=11,
+                                 color=t["gold"], max_lines=2,
+                                 text_align=ft.TextAlign.CENTER))
+        media_col = ft.Column(media, spacing=10,
+                              horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                              alignment=ft.MainAxisAlignment.CENTER)
+
+        # зоны тапов: левая треть — назад, правые две трети — вперёд
+        tap_zones = ft.Row([
+            ft.GestureDetector(
+                content=ft.Container(expand=True, bgcolor="#00000000"),
+                on_tap=lambda e: self._feed_story_step(-1)),
+            ft.GestureDetector(
+                content=ft.Container(expand=True, bgcolor="#00000000"),
+                on_tap=lambda e: self._feed_story_step(1)),
+        ], spacing=0, expand=True)
+
+        stage = ft.Stack([
+            ft.Container(content=media_col, expand=True,
+                         alignment=ft.Alignment(0, 0),
+                         padding=ft.Padding(8, 8, 8, 8)),
+            tap_zones,
+        ], expand=True)
+
+        # --- быстрые реакции: эмодзи + стикеры Hollow Smile ---
+        emoji_btns = []
+        for emo in feed.REACTION_EMOJIS[:4]:
+            emoji_btns.append(self._btn(
+                emo, lambda e, em=emo, x=sid: self._feed_story_react(em, x),
+                tone="plain", height=36, width=44, text_size=15))
+        sticker_btns = []
+        for pack, sid_st in (("hollow_smile_solo", "19_hollow_smile"),
+                             ("hollow_smile_solo", "01_privet"),
+                             ("hollow_smile_solo", "16_ulybnis")):
+            try:
+                p = ar.sticker_path(pack, sid_st)
+                pm = self._flet_image(p, height=30, fit=ft.BoxFit.CONTAIN)
+            except Exception:
+                pm = None
+            sticker_btns.append(ft.Container(
+                content=pm or ft.Text("✦", size=20),
+                width=42, height=42, border_radius=21,
+                alignment=ft.Alignment(0, 0),
+                bgcolor=hexrgba(t["panel2"], 0.8),
+                border=ft.Border.all(1, hexrgba(t["gold"], 0.3)),
+                on_click=lambda e, x=sid, pk=pack, si=sid_st:
+                    self._feed_story_sticker_react(x, pk, si),
+            ))
+        reactions = ft.Row(
+            emoji_btns + [ft.Container(width=6)] + sticker_btns,
+            spacing=6, wrap=True, alignment=ft.MainAxisAlignment.CENTER)
+
+        drafts = getattr(self, "comment_drafts", None)
+        if drafts is None:
+            drafts = self.comment_drafts = {}
+        rkey = f"reply:{sid}"
+        reply_row = ft.Row([
+            ft.Container(expand=True, content=self._input(
+                value=drafts.get(rkey, ""), placeholder="Ответить автору…",
+                height=42, text_size=12,
+                on_change=lambda e, k=rkey: drafts.__setitem__(k, e.control.value or ""),
+                on_submit=lambda e, x=sid: self._feed_story_reply(x))),
+            self._btn("➤", lambda e, x=sid: self._feed_story_reply(x),
+                      tone="primary", height=42, width=48),
+        ], spacing=8)
+
+        body = ft.Container(
+            expand=True,
+            bgcolor=t["ink"],
+            content=ft.SafeArea(
+                content=ft.Column([
+                    ft.Column([
+                        ft.Row(segments, spacing=3),
+                        progress,
+                    ], spacing=4),
+                    head,
+                    ft.Container(content=stage, expand=True),
+                    reactions,
+                    reply_row,
+                ], spacing=10, expand=True),
+                avoid_intrusions_top=True, avoid_intrusions_bottom=True,
+                avoid_intrusions_left=True, avoid_intrusions_right=True,
+            ),
+            padding=ft.Padding(10, 8, 10, 10),
+        )
+        return body
 
     def _story_viewer_flet(self):
         t = self._colors()
@@ -1987,26 +2425,38 @@ class NocturneApp:
         att = []
         if getattr(self, "feed_image", None):
             att.append(ft.Text("🖼 Фото выбрано", size=11, color=t["gold"]))
-        if getattr(self, "feed_sticker", None):
-            att.append(ft.Text("✦ Hollow Smile", size=11, color=t["gold"]))
-        return self._card(ft.Column([
+        fst = getattr(self, "feed_sticker", None)
+        if fst:
+            att.append(ft.Row([
+                ft.Text("✦ Стикер: " + str(fst.get("id") or "Hollow Smile"),
+                        size=11, color=t["gold"], expand=True, max_lines=1,
+                        overflow=ft.TextOverflow.ELLIPSIS),
+                self._btn("✕ убрать",
+                          lambda e: (setattr(self, "feed_sticker", None),
+                                     self._safe_redraw()),
+                          tone="muted", height=28, text_size=10),
+            ], spacing=6))
+        cols = [
             self._section("Запись в круг"),
             self._input(value=getattr(self, "feed_draft", ""),
                         placeholder="Поделись с друзьями, группами или ритуалом…",
                         on_change=lambda e: setattr(self, "feed_draft", e.control.value or "")),
             ft.Row([
                 self._btn("Фото", self._pick_feed_image, height=34, text_size=11),
-                self._btn("Стикер",
-                          lambda e: (setattr(self, "feed_sticker", dict(feed.DEFAULT_STORY_STICKER)),
-                                     self._safe_redraw()),
+                self._btn("Стикер / эмодзи",
+                          lambda e: self._open_sticker_picker("feed"),
                           height=34, text_size=11),
                 self._btn("☽ Ритуал", self._feed_publish_ritual,
                           tone="gold", height=34, text_size=11),
             ], spacing=6, wrap=True),
-            ft.Row(att, spacing=10) if att else ft.Container(height=0),
+            ft.Column(att, spacing=4) if att else ft.Container(height=0),
             self._btn("Опубликовать", lambda e: self.publish_feed_post(),
                       tone="primary", height=40, bold=True),
-        ], spacing=8))
+        ]
+        composer = self._card(ft.Column(cols, spacing=8))
+        if getattr(self, "sticker_picker_target", None) == "feed":
+            return ft.Column([composer, self._sticker_picker_panel()], spacing=8)
+        return composer
 
     def _feed_post_card_flet(self, item):
         t = self._colors()
@@ -2979,6 +3429,67 @@ class NocturneApp:
 
     # --- вкладка Синхронизация ---
 
+    # --- Этап 10: вкладка «Сервисы» (ВК / Telegram / YouTube, компактно) ---
+
+    def _service_card_flet(self, svc):
+        t = self._colors()
+        glyph = ft.Container(
+            content=ft.Text(svc["glyph"], size=17, weight=ft.FontWeight.W_800,
+                            color="#FFFFFF", text_align=ft.TextAlign.CENTER),
+            width=46, height=46, border_radius=14,
+            alignment=ft.Alignment(0, 0),
+            bgcolor=svc.get("color") or t["blood"],
+        )
+        texts = ft.Column([
+            ft.Text(svc["name"], size=13, weight=ft.FontWeight.W_700,
+                    color=t["bone"], max_lines=1,
+                    overflow=ft.TextOverflow.ELLIPSIS),
+            ft.Text(svc["desc"], size=10, color=t["ash"], max_lines=2,
+                    overflow=ft.TextOverflow.ELLIPSIS),
+        ], spacing=2, tight=True, expand=True)
+        return ft.Container(
+            url=svc["url"],
+            ink=True,
+            content=ft.Row([
+                glyph, texts,
+                ft.Icon(ft.Icons.OPEN_IN_NEW, size=17, color=t["gold"]),
+            ], spacing=11, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=ft.Padding(12, 11, 12, 11),
+            border_radius=15,
+            bgcolor=hexrgba(t["panel"], 0.92),
+            border=ft.Border.all(1, hexrgba(t["gold"], 0.20)),
+        )
+
+    def _tab_services(self):
+        t = self._colors()
+        m = getattr(self, "_phone_metrics", None) or layout_mod.phone_metrics(390)
+        out = [
+            self._section("Сервисы круга"),
+            self._muted(
+                "ВКонтакте, Telegram и YouTube в компактном мобильном формате: "
+                "карточки открывают мобильные веб-версии или приложения — без "
+                "тяжёлого встроенного браузера и горизонтального скролла.",
+                size=11, max_lines=3),
+        ]
+        cards = [self._service_card_flet(s) for s in MOBILE_SERVICES]
+        if m.get("columns", 1) >= 2:
+            out.append(ft.Row([
+                ft.Column(cards[0::2], spacing=10, expand=True,
+                          alignment=ft.MainAxisAlignment.START),
+                ft.Column(cards[1::2], spacing=10, expand=True,
+                          alignment=ft.MainAxisAlignment.START),
+            ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.START))
+        else:
+            out.append(ft.Column(cards, spacing=10))
+        out.append(self._card(ft.Column([
+            self._card_head(ft.Icons.PHONE_ANDROID, "Совет для Android"),
+            self._muted(
+                "Если установлены приложения VK, Telegram или YouTube, система "
+                "предложит открыть ссылку в них. Музыку из ссылок можно добавить "
+                "во вкладке «Поиск» через «Вставить ссылку».", size=11, max_lines=4),
+        ], spacing=7), pad=12))
+        return out
+
     def _tab_sync(self):
         t = self._colors()
         cfg = sync_mod.load_config()
@@ -3803,6 +4314,3 @@ class NocturneApp:
             self.request_redraw(force=True)
 
         self.page.run_thread(worker)
-
-
-

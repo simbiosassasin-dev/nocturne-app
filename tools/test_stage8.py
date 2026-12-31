@@ -556,9 +556,11 @@ def run_flet_checks():
     check("feed" in tab_ids, "в TABS есть вкладка feed")
     check(tab_ids.index("feed") == tab_ids.index("profile") + 1,
           "«Лента» расположена сразу после «Профиля»")
-    check(len(fui.TABS) == 8, f"ровно 8 вкладок ({len(fui.TABS)})")
-    check(len(fui.TAB_ICONS) == len(fui.TABS) == 8,
-          "иконки заданы для всех 8 вкладок")
+    # Этап 10 добавил вкладку «Сервисы»: вкладок стало 9, поэтому проверяем
+    # инвариант Этапа 8 — не меньше 8 и иконка у каждой вкладки.
+    check(len(fui.TABS) >= 8, f"не меньше 8 вкладок Этапа 8 ({len(fui.TABS)})")
+    check(len(fui.TAB_ICONS) == len(fui.TABS),
+          f"иконки заданы для всех {len(fui.TABS)} вкладок")
     check(bool(fui.TAB_ICONS.get("feed")), "для feed задана иконка")
 
     # данные для Flet-проверок
@@ -640,7 +642,8 @@ def run_flet_checks():
 
     # навигация и _build_tab_content
     nav = app._build_nav_bar()
-    check(len(nav.destinations) == 8, f"Flet NavigationBar: 8 назначений ({len(nav.destinations)})")
+    check(len(nav.destinations) == len(fui.TABS),
+          f"Flet NavigationBar: {len(fui.TABS)} назначений")
     app.tab = "feed"
     content = app._build_tab_content({}, {})
     check(isinstance(content, list) and content, "Flet: _build_tab_content отдаёт ленту")

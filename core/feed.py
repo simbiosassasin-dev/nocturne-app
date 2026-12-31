@@ -513,13 +513,22 @@ def delete_story(story_id, now=None):
     return removed > 0
 
 
-def react_to_story(story_id, emoji="❤️"):
-    emoji = str(emoji or "❤️").strip()[:16] or "❤️"
+def react_to_story(story_id, emoji="❤️", sticker=None):
+    """Реакция на историю: эмодзи или стикер Hollow Smile.
+
+    Для стикера ключ реакции имеет вид ``sticker:<pack>:<id>`` (до 90 симв.),
+    чтобы не обрезаться лимитом эмодзи. Возвращает обновлённый словарь
+    реакций или None, если история не найдена.
+    """
+    if isinstance(sticker, dict) and sticker.get("pack") and sticker.get("id"):
+        key = f"sticker:{sticker['pack']}:{sticker['id']}"[:90]
+    else:
+        key = str(emoji or "❤️").strip()[:16] or "❤️"
     d = store.load_feed()
     for s in d["stories"]:
         if str(s.get("id")) == str(story_id):
             r = dict(s.get("reactions") or {})
-            r[emoji] = int(r.get(emoji) or 0) + 1
+            r[key] = int(r.get(key) or 0) + 1
             s["reactions"] = r
             store.save_feed(d)
             return r
