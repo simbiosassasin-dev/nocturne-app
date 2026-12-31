@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from core import paths, player, store, sync as sync_mod
+from core import paths, player, seasons, store, sync as sync_mod
 from desktop import services as svc
 from desktop import themes
 from desktop.workers import DiscoverWorker, SyncWorker
@@ -721,6 +721,35 @@ class SettingsPage(BasePage):
             self.theme_cards[tid] = c
         self.layout_.addLayout(th)
 
+        # --- Сезонное оформление (Этап 11): авто/выкл/Новый год/Хэллоуин ---
+        self.layout_.addWidget(label("СЕЗОННОЕ ОФОРМЛЕНИЕ", "gold"))
+        season_box = card()
+        season_lay = QVBoxLayout(season_box)
+        season_lay.addWidget(label(
+            "Авто по дате: ❄ Новый год (20 дек – 14 янв) и 🎃 Хэллоуин "
+            "(24 окт – 3 ноя). Праздничный снег или искры рисуются лёгким "
+            "прозрачным слоем поверх окна и не перехватывают клики. Эффект "
+            "можно включить вручную для предпросмотра или полностью отключить.",
+            "muted", True))
+        season_row = QHBoxLayout()
+        self.season_buttons = {}
+        for mode, text in (
+            (seasons.MODE_AUTO, "Авто по дате"),
+            (seasons.MODE_NONE, "Отключено"),
+            (seasons.MODE_NEW_YEAR, "❄ Новый год"),
+            (seasons.MODE_HALLOWEEN, "🎃 Хэллоуин"),
+        ):
+            b = QPushButton(text)
+            b.setCheckable(True)
+            b.setObjectName("seasonModeButton")
+            b.clicked.connect(lambda _checked=False, m=mode: self.set_season_mode(m))
+            season_row.addWidget(b, 1)
+            self.season_buttons[mode] = b
+        season_lay.addLayout(season_row)
+        self.season_state = label("", "muted", True)
+        season_lay.addWidget(self.season_state)
+        self.layout_.addWidget(season_box)
+
         self.layout_.addWidget(label("РУНА ПРИЛОЖЕНИЯ", "gold"))
         rl = QHBoxLayout()
         for rune in themes.RUNES:
@@ -799,6 +828,20 @@ class SettingsPage(BasePage):
             c.setObjectName("cardHi" if tid == p.get("theme") else "card")
             c.style().unpolish(c)
             c.style().polish(c)
+        # сезонные кнопки и строка текущего состояния
+        season_mode = seasons.get_mode(p)
+        for m, b in getattr(self, "season_buttons", {}).items():
+            b.setChecked(m == season_mode)
+        active = seasons.active_season(mode=season_mode, prefs=p)
+        if active:
+            self.season_state.setText(
+                "Сейчас активен: " + str(active.get("badge") or active.get("name") or ""))
+        elif season_mode == seasons.MODE_AUTO:
+            self.season_state.setText(
+                "Сейчас вне праздничных дат — в авто-режиме эффект появится "
+                "автоматически в сезон.")
+        else:
+            self.season_state.setText("Сезонные эффекты отключены.")
         kind = p.get("sidebarBg", "hollow")
         for key, b in self.bg_buttons.items():
             b.setChecked(key == kind)
@@ -820,6 +863,21 @@ class SettingsPage(BasePage):
         store.save_prefs({"theme": tid})
         self.reload()
         self.sig.theme_changed.emit()
+
+    def set_season_mode(self, mode):
+        """Сохраняет режим сезона и просит MainWindow переприменить оформление
+        (сигнал theme_changed → MainWindow.apply_theme → _apply_season)."""
+        mode = seasons.save_mode(mode)
+        self.reload()
+        self.sig.theme_changed.emit()
+        if mode == seasons.MODE_AUTO:
+            self.sig.notify.emit("Сезон: автоматически по дате")
+        elif mode == seasons.MODE_NONE:
+            self.sig.notify.emit("Сезонные эффекты отключены")
+        else:
+            name = seasons.SEASONS.get(mode, {}).get("name") or mode
+            self.sig.notify.emit("Сезон включён для предпросмотра: " + name)
+        return mode
 
     def set_rune(self, rune):
         store.save_prefs({"rune": rune})

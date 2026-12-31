@@ -16,7 +16,7 @@ import flet as ft
 
 from core import (assets_registry as ar, emoji as emoji_core, feed,
                   layout as layout_mod, paths, player, search as search_mod,
-                  store, sync as sync_mod, themes)
+                  seasons, store, sync as sync_mod, themes)
 
 try:
     from audio import FletAudioBackend
@@ -758,6 +758,21 @@ class NocturneApp:
                 pass
         self.toast("Светлая пергаментная тема" if mode == themes.LIGHT_MODE
                    else "Тёмная готическая тема")
+        self.request_redraw(force=True)
+        return mode
+
+    # --- Этап 11: режим сезонного оформления (auto/none/new_year/halloween) ---
+
+    def set_season_mode(self, mode, e=None):
+        """Сохраняет режим сезона в общий prefs.json (ключ season_mode)."""
+        mode = seasons.save_mode(mode)
+        active = seasons.active_season(mode=mode)
+        if active:
+            self.toast("Сезон: " + str(active.get("name") or mode))
+        elif mode == seasons.MODE_NONE:
+            self.toast("Сезонные эффекты отключены")
+        else:
+            self.toast("Сезон: автоматически по дате")
         self.request_redraw(force=True)
         return mode
 
@@ -1642,6 +1657,38 @@ class NocturneApp:
                           self._on_toggle_theme, tone="gold", height=38, text_size=11),
             ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ], spacing=8), pad=13, border_color=hexrgba(t["gold"], 0.24))
+        # Этап 11: сезонное оформление — общий с ПК ключ prefs season_mode.
+        # На телефоне переключатель задаёт режим; снег/искры рисует десктопный
+        # оверлей, а даты и активный сезон считает общий core/seasons.py.
+        season_mode = seasons.get_mode()
+        season_active = seasons.active_season(mode=season_mode)
+        if season_active:
+            season_status = str(season_active.get("badge")
+                                or season_active.get("name") or "")
+        elif season_mode == seasons.MODE_AUTO:
+            season_status = "Авто: сейчас вне праздничных дат"
+        else:
+            season_status = "Сезонные эффекты отключены"
+        season_buttons = []
+        for m, lbl in (
+            (seasons.MODE_AUTO, "Авто по дате"),
+            (seasons.MODE_NONE, "Выкл"),
+            (seasons.MODE_NEW_YEAR, "❄ Новый год"),
+            (seasons.MODE_HALLOWEEN, "🎃 Хэллоуин"),
+        ):
+            season_buttons.append(self._btn(
+                lbl, lambda e, mm=m: self.set_season_mode(mm),
+                tone="gold" if season_mode == m else "plain",
+                height=34, text_size=11))
+        season_card = self._card(ft.Column([
+            self._card_head(ft.Icons.AC_UNIT, "Сезонное оформление"),
+            self._muted("❄ Новый год: 20 дек – 14 янв  ·  🎃 Хэллоуин: 24 окт – 3 ноя. "
+                        "На ПК поверх окна идут лёгкие снег/искры без перехвата кликов.",
+                        size=10, max_lines=3),
+            ft.Row(season_buttons, spacing=6, wrap=True, run_spacing=6),
+            ft.Text(season_status, size=11, weight=ft.FontWeight.W_700,
+                    color=t["gold"]),
+        ], spacing=8), pad=13, border_color=hexrgba(t["gold"], 0.24))
         genres_field = self._input(
             value=self.fav_genres, placeholder="фонк, рок, джаз...",
             on_change=self._on_fav_genres_change, height=44, text_size=13,
@@ -1650,7 +1697,7 @@ class NocturneApp:
             value=self.fav_artists, placeholder="Исполнитель 1, Исполнитель 2...",
             on_change=self._on_fav_artists_change, height=44, text_size=13,
         )
-        out = [theme_card, self._card(ft.Column([
+        out = [theme_card, season_card, self._card(ft.Column([
             self._section("Предпочтения"),
             self._muted(
                 "Укажи любимые жанры и исполнителей. Они появятся как быстрые кнопки на вкладке Поиск.",

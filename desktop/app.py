@@ -18,8 +18,10 @@ from PySide6.QtWidgets import (
     QSlider, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from core import assets_registry, feed, hub, paths, player, store, sync as sync_mod
+from core import (assets_registry, feed, hub, paths, player, seasons, store,
+                  sync as sync_mod)
 from desktop import anim, chat_ui, feed_ui, group_ui, hub_ui, profile_ui
+from desktop import season_ui
 from desktop import service_ui
 from desktop import sticker_ui
 from desktop import themes
@@ -171,6 +173,11 @@ class MainWindow(QMainWindow):
         hl.addWidget(self.hub_bar)
         self.sync_dot = v.label("", "muted")
         hl.addWidget(self.sync_dot)
+        # Этап 11: сезонный бейдж (Новый год / Хэллоуин)
+        self.season_badge = QLabel("")
+        self.season_badge.setObjectName("seasonBadge")
+        self.season_badge.setVisible(False)
+        hl.addWidget(self.season_badge)
         # Этап 9: переключатель тёмной/светлой темы (🌙 / ☀️)
         self.btn_theme = QPushButton("☀️")
         self.btn_theme.setObjectName("icon")
@@ -450,6 +457,7 @@ class MainWindow(QMainWindow):
         super().resizeEvent(ev)
         self._adapt_hub_titles()
         self._adapt_breakpoints()
+        self._position_season_overlay()
 
     def showEvent(self, ev):
         super().showEvent(ev)
@@ -522,6 +530,58 @@ class MainWindow(QMainWindow):
             pass
         if hasattr(self.pages["settings"], "reload"):
             self.pages["settings"].reload()
+        # Этап 11: сезонный бейдж и эффект зависят от темы/режима сезона
+        try:
+            self._apply_season()
+        except Exception:
+            pass
+
+    # --- Этап 11: сезонное оформление -----------------------------------
+
+    def set_season_mode(self, mode):
+        """Сохраняет режим сезона (auto/none/new_year/halloween) и применяет."""
+        seasons.save_mode(mode)
+        self._apply_season()
+        try:
+            self.signals.notify.emit("Сезонное оформление обновлено")
+        except Exception:
+            pass
+        return seasons.get_mode()
+
+    def _apply_season(self):
+        season = seasons.active_season()
+        badge = getattr(self, "season_badge", None)
+        if badge is not None:
+            if season:
+                badge.setText(str(season.get("badge") or season.get("name") or ""))
+                badge.setStyleSheet(
+                    f"QLabel#seasonBadge {{ background: {themes.active_palette().get('panel2', '#27181D')};"
+                    f" color: {season.get('accent', '#D4B06A')};"
+                    f" border: 1px solid {season.get('accent2', '#D4B06A')};"
+                    " border-radius: 11px; padding: 3px 11px; font-size: 11px;"
+                    " font-weight: 700; }")
+                badge.setVisible(True)
+            else:
+                badge.setVisible(False)
+        overlay = getattr(self, "season_overlay", None)
+        if season and season.get("effect"):
+            if overlay is None:
+                overlay = season_ui.SeasonOverlay(self, season["id"])
+                self.season_overlay = overlay
+            else:
+                overlay.set_season(season["id"])
+            overlay.setGeometry(self.rect())
+            overlay.show()
+            overlay.raise_()
+            overlay.start()
+        elif overlay is not None:
+            overlay.stop()
+            overlay.hide()
+
+    def _position_season_overlay(self):
+        ov = getattr(self, "season_overlay", None)
+        if ov is not None and ov.isVisible():
+            ov.setGeometry(self.rect())
 
     def toggle_theme(self):
         """Переключает dark ↔ light, сохраняет выбор в prefs.json и применяет QSS."""
