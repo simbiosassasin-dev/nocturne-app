@@ -23,6 +23,12 @@ copyright = "Nocturne 3.0"
 path = "."
 module = "main"
 
+[tool.flet.android]
+# Фон adaptive-иконки под цвет тёмных краёв арта Nocturne (assets/icon.png),
+# чтобы системная маска лаунчера (круг/скруглённый квадрат) не оставляла
+# белых полей вокруг прозрачных углов изображения.
+adaptive_icon_background = "#090705"
+
 [tool.flet.android.permission]
 "android.permission.INTERNET" = true
 "android.permission.ACCESS_NETWORK_STATE" = true
