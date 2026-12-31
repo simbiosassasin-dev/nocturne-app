@@ -23,6 +23,7 @@ import base64
 import copy
 import io
 import json
+import logging
 import os
 import re
 import threading
@@ -30,6 +31,8 @@ import time
 import uuid
 
 from . import paths, store
+
+log = logging.getLogger("nocturne.feed")
 
 # --- Лимиты и TTL (Этап 8) ---
 STORY_TTL = 24 * 3600                  # 86400 с = 24 часа
@@ -143,10 +146,97 @@ def _safe_remove_media(path):
 # Сжатие изображений через Pillow (WebP / JPEG fallback)
 # ---------------------------------------------------------------------------
 
+_PIL_WARNED = False
+
+
 def _pil():
+    # Ленивый импорт: на Android Pillow может отсутствовать в сборке или его
+    # нативный модуль (_imaging) не подойти по ABI — тогда здесь возникает
+    # ImportError/ModuleNotFoundError, который перехватывают публичные обёртки
+    # (compress_image/save_compressed/...), чтобы публикация не падала.
     from PIL import Image, ImageOps
     Image.MAX_IMAGE_PIXELS = _MAX_IMAGE_PIXELS
     return Image, ImageOps
+
+
+def pil_available():
+    """True, если Pillow (включая нативный _imaging) реально импортируется."""
+    try:
+        _pil()
+        return True
+    except Exception:
+        return False
+
+
+def _warn_no_pil(exc):
+    global _PIL_WARNED
+    if not _PIL_WARNED:
+        _PIL_WARNED = True
+        log.warning(
+            "Pillow недоступен (%s): сжатие/конвертация изображений отключены, "
+            "файл сохраняется в исходном виде.", exc)
+
+
+def _raw_image_bytes(src):
+    """Исходные байты изображения из пути или bytes (без Pillow)."""
+    if isinstance(src, (bytes, bytearray)):
+        return bytes(src)
+    with open(str(src), "rb") as f:
+        return f.read()
+
+
+def _guess_image_ext(data, fallback="jpg"):
+    """Расширение по магическим байтам (когда исходник пришёл как bytes)."""
+    try:
+        head = bytes(data[:16])
+    except Exception:
+        return fallback
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if head[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    return fallback
+
+
+def _save_original_uncompressed(src, directory, stem):
+    """Fallback без Pillow: атомарно копирует исходное изображение в directory.
+
+    Возвращает кортеж той же формы, что и save_compressed:
+    (путь, width=0, height=0, размер). Нулевые размеры означают «неизвестны»
+    и UI это переносит (картинка показывается по факту).
+    """
+    os.makedirs(directory, exist_ok=True)
+    safe_stem = re.sub(r"[^0-9A-Za-z_.-]", "_", str(stem))[:90] or "img"
+    if isinstance(src, (bytes, bytearray)):
+        data = bytes(src)
+        ext = _guess_image_ext(data)
+    else:
+        src_path = str(src or "")
+        ext = os.path.splitext(src_path)[1].lstrip(".").lower()
+        if ext == "jpeg":
+            ext = "jpg"
+        if ext not in ("jpg", "png", "webp", "gif"):
+            # читаем байты и определяем тип по содержимому
+            try:
+                ext = _guess_image_ext(_raw_image_bytes(src))
+            except Exception:
+                ext = "jpg"
+        data = _raw_image_bytes(src)
+    target = os.path.join(directory, f"{safe_stem}.{ext}")
+    tmp = target + f".tmp.{os.getpid()}.{uuid.uuid4().hex[:6]}"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, target)
+    now = time.time()
+    try:
+        os.utime(target, (now, now))
+    except OSError:
+        pass
+    return target, 0, 0, len(data)
 
 
 def _open_image(src):
@@ -222,11 +312,22 @@ def _compress_pil(im, max_side, max_bytes):
 
 
 def compress_image(src, max_side=STORY_MAX_SIDE, max_bytes=STORY_MAX_BYTES):
-    """Сжимает картинку (путь или bytes) и возвращает bytes (WebP/JPEG)."""
-    im = _open_image(src)
+    """Сжимает картинку (путь или bytes) и возвращает bytes (WebP/JPEG).
+
+    Если Pillow недоступен (например, в Android-сборке без нативного Pillow),
+    возвращает исходные байты без перекодирования, чтобы вызывающий не падал.
+    """
+    try:
+        im = _open_image(src)
+    except ImportError as exc:
+        _warn_no_pil(exc)
+        return _raw_image_bytes(src)
     try:
         data, _ext, _w, _h = _compress_pil(im, int(max_side), int(max_bytes))
         return data
+    except ImportError as exc:
+        _warn_no_pil(exc)
+        return _raw_image_bytes(src)
     finally:
         try:
             im.close()
@@ -240,11 +341,21 @@ def compress_post_image(src):
 
 
 def image_size_limit(src, max_side=STORY_MAX_SIDE, max_bytes=STORY_MAX_BYTES):
-    """Удобная проверка: (сжатые bytes, ширина, высота)."""
-    im = _open_image(src)
+    """Удобная проверка: (сжатые bytes, ширина, высота).
+
+    Без Pillow возвращает исходные байты и (0, 0) — размеры неизвестны.
+    """
+    try:
+        im = _open_image(src)
+    except ImportError as exc:
+        _warn_no_pil(exc)
+        return _raw_image_bytes(src), 0, 0
     try:
         data, _ext, w, h = _compress_pil(im, int(max_side), int(max_bytes))
         return data, w, h
+    except ImportError as exc:
+        _warn_no_pil(exc)
+        return _raw_image_bytes(src), 0, 0
     finally:
         try:
             im.close()
@@ -254,15 +365,28 @@ def image_size_limit(src, max_side=STORY_MAX_SIDE, max_bytes=STORY_MAX_BYTES):
 
 def save_compressed(src, directory, stem, max_side=STORY_MAX_SIDE,
                     max_bytes=STORY_MAX_BYTES):
-    """Сжимает и атомарно сохраняет картинку в directory, возвращает (путь, w, h, вес)."""
-    im = _open_image(src)
+    """Сжимает и атомарно сохраняет картинку в directory, возвращает (путь, w, h, вес).
+
+    Если Pillow недоступен (Android без нативного Pillow), исходный файл
+    копируется в directory без перекодирования и функция всё равно возвращает
+    валидный путь — публикация истории/поста не прерывается.
+    """
     try:
-        data, ext, w, h = _compress_pil(im, int(max_side), int(max_bytes))
-    finally:
+        im = _open_image(src)
+    except ImportError as exc:
+        _warn_no_pil(exc)
+        return _save_original_uncompressed(src, directory, stem)
+    try:
         try:
-            im.close()
-        except Exception:
-            pass
+            data, ext, w, h = _compress_pil(im, int(max_side), int(max_bytes))
+        finally:
+            try:
+                im.close()
+            except Exception:
+                pass
+    except ImportError as exc:
+        _warn_no_pil(exc)
+        return _save_original_uncompressed(src, directory, stem)
     os.makedirs(directory, exist_ok=True)
     stem = re.sub(r"[^0-9A-Za-z_.-]", "_", str(stem))[:90] or "img"
     target = os.path.join(directory, f"{stem}.{ext}")

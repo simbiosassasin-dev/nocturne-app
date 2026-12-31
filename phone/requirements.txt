@@ -1,2 +1,7 @@
 flet==1.2.0
 flet-audio==1.2.0
+# Используется core/feed.py для сжатия изображений историй/постов.
+# Для Android Flet (serious_python) берёт нативные wheels с индекса
+# https://pypi.flet.dev (pillow 13.0.0, android_24_*). В core/feed.py есть
+# безопасный fallback на случай, если Pillow не загрузится на устройстве.
+Pillow==13.0.0

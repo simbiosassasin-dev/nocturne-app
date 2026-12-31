@@ -5,6 +5,11 @@ description = "Nocturne — музыка, поиск, очередь, стати
 dependencies = [
     "flet==1.2.0",
     "flet-audio==1.2.0",
+    # Сжатие фото историй/постов в core/feed.py. Flet/serious_python находит
+    # Android-wheels Pillow на https://pypi.flet.dev (cp314, arm64-v8a и др.).
+    # На случай отсутствия/сбоя нативного Pillow в core/feed.py есть fallback
+    # с копированием оригинала без перекодирования.
+    "Pillow==13.0.0",
 ]
 
 [tool.flet]

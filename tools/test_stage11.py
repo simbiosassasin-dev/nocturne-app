@@ -45,7 +45,7 @@ sys.path.insert(0, ROOT)
 import flet as ft                                      # noqa: E402
 from PIL import Image                                  # noqa: E402
 
-from core import assets_registry as ar, feed, store  # noqa: E402
+from core import assets_registry as ar, feed, paths, store  # noqa: E402
 from phone import profile_cards, ui as fui           # noqa: E402
 
 OUT = "/tmp/opencode"
@@ -679,6 +679,99 @@ def run_flet_tree():
 
 
 # ===========================================================================
+# 6. Pillow: зависимость для Android и безопасный fallback без PIL
+# ===========================================================================
+
+def run_pillow_dependency_and_fallback():
+    print("\n=== 6. Pillow: зависимость и fallback при отсутствии PIL ===")
+    req = open(os.path.join(ROOT, "phone", "requirements.txt"), encoding="utf-8").read()
+    pyproject = open(os.path.join(ROOT, "phone", "pyproject.toml"), encoding="utf-8").read()
+    check(re.search(r"^Pillow\s*==", req, re.M | re.I) is not None,
+          "Pillow явно добавлен в phone/requirements.txt")
+    check(re.search(r"[\"']Pillow\s*==", pyproject, re.I) is not None,
+          "Pillow явно добавлен в phone/pyproject.toml (попадает в сборку Flet)")
+
+    # На Android-код не должен импортировать PIL на верхнем уровне модуля:
+    # иначе отсутствие Pillow роняло бы всё приложение при старте.
+    import ast
+    bad = []
+    for sub in ("core", "phone"):
+        base = os.path.join(ROOT, sub)
+        for fn in os.listdir(base):
+            if not fn.endswith(".py"):
+                continue
+            fp = os.path.join(base, fn)
+            try:
+                tree = ast.parse(open(fp, encoding="utf-8").read(), filename=fp)
+            except Exception:
+                continue
+            for node in tree.body:  # только верхний уровень модуля
+                if isinstance(node, ast.Import):
+                    names = [a.name for a in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    names = [node.module]
+                else:
+                    continue
+                if any(n == "PIL" or n.startswith("PIL.") for n in names):
+                    bad.append(os.path.relpath(fp, ROOT))
+    check(not bad, f"нет жёстких top-level импортов PIL в core/phone ({bad})")
+
+    # --- функциональная проверка fallback в core.feed ---
+    from PIL import Image
+    img_path = os.path.join(OUT, "s11_pil_story.png")
+    Image.new("RGBA", (1200, 900), (180, 30, 50, 255)).save(img_path)
+    raw_png = open(img_path, "rb").read()
+
+    # штатный путь с установленным Pillow
+    data = feed.compress_image(img_path, 1080, 490_000)
+    check(isinstance(data, (bytes, bytearray)) and len(data) > 100,
+          "со установленным Pillow изображение сжимается в bytes")
+    check(data[:4] == b"RIFF" or data[:2] == b"\xff\xd8",
+          "сжатый результат — WebP или JPEG")
+    p, w, h, sz = feed.save_compressed(img_path, paths.FEED_MEDIA, "s11_pil_ok")
+    check(os.path.isfile(p) and w > 0 and h > 0 and sz > 0,
+          f"save_compressed с Pillow возвращает размеры ({w}x{h})")
+
+    # имитируем отсутствие Pillow (как в Android без нативного модуля)
+    orig_pil = feed._pil
+    feed._PIL_WARNED = False
+
+    def _no_pil():
+        raise ModuleNotFoundError("No module named 'PIL'")
+
+    feed._pil = _no_pil
+    try:
+        check(feed.pil_available() is False,
+              "pil_available() == False при отсутствующем PIL")
+        fb = feed.compress_image(img_path)
+        check(bytes(fb) == raw_png,
+              "compress_image без PIL возвращает исходные байты без исключения")
+        p2, w2, h2, sz2 = feed.save_compressed(
+            img_path, paths.FEED_MEDIA, "s11_pil_fallback")
+        check(os.path.isfile(p2) and p2.lower().endswith(".png")
+              and w2 == 0 and h2 == 0 and sz2 == len(raw_png),
+              "save_compressed без PIL копирует оригинал (.png, размеры 0)")
+        # bytes-вход (входящие по сети картинки) тоже не должен падать
+        p3, _w3, _h3, sz3 = feed.save_compressed(
+            raw_png, paths.FEED_CACHE, "s11_pil_bytes_fb")
+        check(os.path.isfile(p3) and sz3 == len(raw_png),
+              "save_compressed(bytes) без PIL сохраняет данные")
+        # главное: публикация истории завершается успешно
+        story = feed.create_story(
+            text="История без Pillow (fallback)",
+            image_path=img_path, include_track=False,
+            author_id="pil_fallback_user")
+        check(bool(story and story.get("id")),
+              "create_story успешна без Pillow")
+        check(bool(story.get("image")) and os.path.isfile(story["image"]),
+              "файл истории существует после fallback-копирования")
+    finally:
+        feed._pil = orig_pil
+        feed._PIL_WARNED = False
+    check(feed.pil_available() is True, "после восстановления Pillow снова доступен")
+
+
+# ===========================================================================
 # main
 # ===========================================================================
 
@@ -690,6 +783,7 @@ def main():
         run_sticker_files()
         run_registry_and_desktop()
         run_source_audit()
+        run_pillow_dependency_and_fallback()
         run_apk_packaging()
         run_flet_tree()
     except Exception:
