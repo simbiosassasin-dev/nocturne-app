@@ -9,14 +9,16 @@ import os
 import time
 import uuid
 
-from PySide6.QtCore import Qt, QPointF, QRectF, QSize, Signal
+from PySide6.QtCore import (QEasingCurve, QParallelAnimationGroup,
+                            QPropertyAnimation, Qt, QPointF, QRectF, QSize,
+                            Signal)
 from PySide6.QtGui import (QColor, QIcon, QLinearGradient, QPainter, QPainterPath,
                            QPen, QPixmap)
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-                               QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMenu, QPushButton,
-                               QScrollArea, QSlider, QTextEdit, QVBoxLayout,
-                               QWidget)
+                               QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QMenu,
+                               QPushButton, QScrollArea, QSlider, QTextEdit,
+                               QVBoxLayout, QWidget)
 
 from core import assets_registry as ar
 from core import layout as bp
@@ -335,6 +337,11 @@ class GroupDialog(QDialog):
 class ProfilePage(BasePage):
     title = "Профиль"
 
+    # Пороги и длительность компактного режима чтения (доступны и на классе).
+    READ_ENTER = 320
+    READ_EXIT = 160
+    READ_DURATION = 240
+
     def __init__(self, sig):
         super().__init__(sig)
         self.header("Мой профиль",
@@ -344,7 +351,11 @@ class ProfilePage(BasePage):
         self._post_track = None
 
         # --- Обложка + аватар + поля ---
-        top = QVBoxLayout()
+        # Весь верхний блок профиля обёрнут в profile_head: в режиме чтения
+        # стены он плавно схлопывается (maximumHeight + opacity).
+        self.profile_head = QWidget()
+        self.profile_head.setObjectName("profileHead")
+        top = QVBoxLayout(self.profile_head)
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(-52)                # аватар наезжает на обложку
         self.cover = Cover(172)
@@ -426,13 +437,17 @@ class ProfilePage(BasePage):
         info.addLayout(edits)
         row.addLayout(info, 1)
         top.addLayout(row)
-        self.layout_.addLayout(top)
+        self.layout_.addWidget(self.profile_head)
 
         # --- Стена + друзья ---
         body = QHBoxLayout()
         left = QVBoxLayout()
 
+        # Компактная мини-плашка режима чтения (появляется над стеной).
+        self._build_reading_bar(left)
+
         comp = card()
+        self.composer_card = comp
         cl = QVBoxLayout(comp)
         cl.setSpacing(8)
         self.composer = QTextEdit()
@@ -478,6 +493,27 @@ class ProfilePage(BasePage):
         self.feed_scroll.setWidget(self.feed_host)
         left.addWidget(self.feed_scroll, 1)
         body.addLayout(left, 1)
+
+        # --- Режим компактного чтения стены (больше 5 постов) ---
+        # Гистерезис порогов + блокировка повторного переключения на время
+        # анимации защищают от «дребезга» и мигания из-за изменения высоты.
+        self.READ_ENTER = 320
+        self.READ_EXIT = 160
+        self.READ_DURATION = 240
+        self._reading_mode = False
+        self._chrome_busy = False
+        self._restoring_scroll = False
+        self._scroll_settle_until = 0.0
+        self._wall_post_count = 0
+        self._chrome_group = None
+        self._chrome_effects = {}
+        self._chrome_heights = {}
+        self._right_width = 250
+        try:
+            self.feed_scroll.verticalScrollBar().valueChanged.connect(
+                self._on_wall_scroll)
+        except Exception:
+            pass
 
         # --- Правая колонка: Друзья, Музыка, Группы (Этап 6) ---
         # Карточки объединены в один скроллируемый столбец: при открытии
@@ -643,6 +679,9 @@ class ProfilePage(BasePage):
         self._header_title_full = store.profile_display_name(self.profile)
         self.header_title.setText(self._header_title_full)
         self._elide_header_title()
+        rb_name = getattr(self, "rb_name", None)
+        if rb_name is not None:
+            rb_name.setText(str(self._header_title_full or "Мой профиль"))
 
     def _elide_header_title(self):
         """Длинное имя/ник обрезается многоточием, а не ломает раскладку."""
@@ -909,10 +948,13 @@ class ProfilePage(BasePage):
             self.feed.takeAt(i)
             w.deleteLater()
         posts = self.profile.get("posts") or []
+        self._wall_post_count = len(posts)
         if not posts:
             empty = label("На стене пока пусто — опубликуй первую запись", "muted")
             self.feed.insertWidget(0, empty)
+            self._on_posts_count_changed()
             return
+        self._on_posts_count_changed()
         animate = getattr(self, "_anim_first", False)
         self._anim_first = False
         first = None
@@ -982,6 +1024,292 @@ class ProfilePage(BasePage):
         rrow.addStretch(1)
         vl.addLayout(rrow)
         return c
+
+    # --- Компактный режим чтения стены (плавное скрытие шапки/колонки) ---
+
+    _QWIDGET_MAX = 16777215
+
+    def _build_reading_bar(self, left_layout):
+        """Тонкая плашка, появляющаяся сверху стены в режиме чтения."""
+        self.reading_bar = QFrame()
+        self.reading_bar.setObjectName("readingBar")
+        self.reading_bar.setMaximumHeight(0)
+        self.reading_bar.hide()
+        rb = QHBoxLayout(self.reading_bar)
+        rb.setContentsMargins(12, 4, 12, 4)
+        rb.setSpacing(9)
+        self.rb_avatar = Avatar(30)
+        rb.addWidget(self.rb_avatar, 0, Qt.AlignVCenter)
+        self.rb_name = QLabel("Мой профиль")
+        self.rb_name.setObjectName("readingName")
+        rb.addWidget(self.rb_name, 0, Qt.AlignVCenter)
+        self.rb_wall = QLabel("Стена (0)")
+        self.rb_wall.setObjectName("readingWall")
+        rb.addWidget(self.rb_wall, 0, Qt.AlignVCenter)
+        rb.addStretch(1)
+        self.rb_top = QPushButton("↑ Наверх к профилю")
+        self.rb_top.setObjectName("chip")
+        self.rb_top.setCursor(Qt.PointingHandCursor)
+        self.rb_top.clicked.connect(self.scroll_wall_to_top)
+        rb.addWidget(self.rb_top, 0, Qt.AlignVCenter)
+        left_layout.addWidget(self.reading_bar)
+        self._style_reading_bar()
+
+    def _style_reading_bar(self):
+        bar = getattr(self, "reading_bar", None)
+        if bar is None:
+            return
+        try:
+            t = current_theme() or {}
+        except Exception:
+            t = {}
+        ink = t.get("panel2") or t.get("panel") or "#21151B"
+        gold = t.get("gold") or "#D4B06A"
+        bone = t.get("bone") or "#ECE2D2"
+        ash = t.get("ash") or "#A99B90"
+        bar.setStyleSheet(
+            f"QFrame#readingBar {{ background: {ink}; border: 1px solid {gold}55;"
+            " border-radius: 12px; }"
+            f"QLabel#readingName {{ color: {bone}; font-size: 13px; font-weight: 700; }}"
+            f"QLabel#readingWall {{ color: {ash}; font-size: 11px; }}"
+        )
+
+    def _opacity_effect(self, widget):
+        eff = self._chrome_effects.get(id(widget))
+        if eff is None:
+            eff = QGraphicsOpacityEffect(widget)
+            eff.setOpacity(1.0)
+            widget.setGraphicsEffect(eff)
+            self._chrome_effects[id(widget)] = eff
+        return eff
+
+    def _sync_reading_bar(self):
+        n = int(getattr(self, "_wall_post_count", 0) or 0)
+        lbl = getattr(self, "rb_wall", None)
+        if lbl is not None:
+            lbl.setText(f"Стена ({n})")
+        name = getattr(self, "_header_title_full", None) or self.header_title.text()
+        if getattr(self, "rb_name", None) is not None:
+            self.rb_name.setText(str(name or "Мой профиль"))
+        av = getattr(self, "rb_avatar", None)
+        if av is not None:
+            try:
+                av.set_spec(self.profile.get("avatar"))
+                av.set_frame(self.profile.get("frame"))
+            except Exception:
+                pass
+
+    def _on_posts_count_changed(self):
+        self._sync_reading_bar()
+        # Посты удалили и их стало <= 5 — плавно возвращаем полный вид,
+        # чтобы не оставить шапку/колонку схлопнутыми.
+        if self._wall_post_count <= 5 and getattr(self, "_reading_mode", False):
+            self.set_reading_mode(False)
+
+    def _on_wall_scroll(self, value):
+        # Гистерезис + защита от дребезга: пока идёт анимация высоты/ширины
+        # или программный скролл наверх, значение не может повторно переключить
+        # режим (схлопывание находится вне feed_scroll, но на всякий случай
+        # исключаем и обратную связь от изменения высоты области просмотра).
+        if (getattr(self, "_chrome_busy", False)
+                or getattr(self, "_restoring_scroll", False)
+                or time.monotonic() < getattr(self, "_scroll_settle_until", 0.0)):
+            return
+        if self._reading_mode:
+            if value < self.READ_EXIT:
+                self.set_reading_mode(False)
+        elif self._wall_post_count > 5 and value > self.READ_ENTER:
+            self.set_reading_mode(True)
+
+    def _header_widgets(self):
+        out = []
+        for name in ("profile_head", "composer_card"):
+            w = getattr(self, name, None)
+            if isinstance(w, QWidget):
+                out.append(w)
+        return out
+
+    def _right_panel(self):
+        rc = getattr(self, "right_col", None)
+        if rc is None:
+            return None
+        # В узком режиме Этапа 7 правая колонка убрана, карточки переехали в ленту.
+        if getattr(self, "_bp_mode", None) == "narrow":
+            return None
+        return rc
+
+    def set_reading_mode(self, on):
+        on = bool(on)
+        if on == getattr(self, "_reading_mode", False) and not self._chrome_busy:
+            return
+        self._reading_mode = on
+        self._chrome_busy = True
+        old = getattr(self, "_chrome_group", None)
+        if old is not None:
+            try:
+                old.stop()
+            except Exception:
+                pass
+
+        group = QParallelAnimationGroup(self)
+        # Длительность группы определяется дочерними анимациями; общий setDuration
+        # у QAnimationGroup отсутствует в Qt.
+        ease = QEasingCurve(QEasingCurve.OutCubic)
+
+        def add_fade(widget, start, end):
+            eff = self._opacity_effect(widget)
+            eff.setOpacity(start)
+            a = QPropertyAnimation(eff, b"opacity", self)
+            a.setDuration(self.READ_DURATION)
+            a.setEasingCurve(ease)
+            a.setStartValue(float(start))
+            a.setEndValue(float(end))
+            group.addAnimation(a)
+            return eff
+
+        if on:
+            self._sync_reading_bar()
+            # Верхний блок профиля + форма поста: maximumHeight и opacity → 0.
+            for w in self._header_widgets():
+                if w.isHidden():
+                    w.show()
+                h = max(1, int(w.height()))
+                self._chrome_heights[id(w)] = h
+                w.setMaximumHeight(h)
+                add_fade(w, 1.0, 0.0)
+                ah = QPropertyAnimation(w, b"maximumHeight", self)
+                ah.setDuration(self.READ_DURATION)
+                ah.setEasingCurve(ease)
+                ah.setStartValue(h)
+                ah.setEndValue(0)
+                group.addAnimation(ah)
+            # Правая колонка: maximumWidth и opacity → 0.
+            rc = self._right_panel()
+            if rc is not None:
+                rc.show()
+                w0 = max(1, int(rc.width() or rc.maximumWidth() or 250))
+                self._right_width = w0
+                rc.setMinimumWidth(0)
+                rc.setMaximumWidth(w0)
+                add_fade(rc, 1.0, 0.0)
+                aw = QPropertyAnimation(rc, b"maximumWidth", self)
+                aw.setDuration(self.READ_DURATION)
+                aw.setEasingCurve(ease)
+                aw.setStartValue(w0)
+                aw.setEndValue(0)
+                group.addAnimation(aw)
+            # Мини-плашка: плавно разворачивается по высоте и проявляется.
+            bar = self.reading_bar
+            bar.show()
+            bar.setMaximumHeight(0)
+            add_fade(bar, 0.0, 1.0)
+            bh = QPropertyAnimation(bar, b"maximumHeight", self)
+            bh.setDuration(self.READ_DURATION)
+            bh.setEasingCurve(ease)
+            bh.setStartValue(0)
+            bh.setEndValue(46)
+            group.addAnimation(bh)
+        else:
+            # Возврат верхнего блока.
+            for w in self._header_widgets():
+                w.show()
+                h = int(self._chrome_heights.get(id(w)) or 0)
+                if h <= 1:
+                    h = max(1, int(w.sizeHint().height()))
+                w.setMaximumHeight(0)
+                add_fade(w, 0.0, 1.0)
+                ah = QPropertyAnimation(w, b"maximumHeight", self)
+                ah.setDuration(self.READ_DURATION)
+                ah.setEasingCurve(ease)
+                ah.setStartValue(0)
+                ah.setEndValue(h)
+                group.addAnimation(ah)
+            # Возврат правой колонки.
+            rc = self._right_panel()
+            if rc is not None:
+                rc.show()
+                w0 = int(getattr(self, "_right_width", 250) or 250)
+                rc.setMinimumWidth(0)
+                rc.setMaximumWidth(0)
+                add_fade(rc, 0.0, 1.0)
+                aw = QPropertyAnimation(rc, b"maximumWidth", self)
+                aw.setDuration(self.READ_DURATION)
+                aw.setEasingCurve(ease)
+                aw.setStartValue(0)
+                aw.setEndValue(w0)
+                group.addAnimation(aw)
+            # Плашка сворачивается и исчезает.
+            bar = self.reading_bar
+            add_fade(bar, 1.0, 0.0)
+            bh = QPropertyAnimation(bar, b"maximumHeight", self)
+            bh.setDuration(self.READ_DURATION)
+            bh.setEasingCurve(ease)
+            bh.setStartValue(46)
+            bh.setEndValue(0)
+            group.addAnimation(bh)
+
+        def _finished():
+            self._chrome_busy = False
+            # Схлопывание шапки меняет высоту области стены, из-за чего Qt может
+            # программно зажать scroll-значение. Даём layout'у устаканиться и
+            # игнорируем эти ложные valueChanged чуть дольше анимации.
+            self._scroll_settle_until = time.monotonic() + 0.30
+            bar_eff = self._chrome_effects.get(id(self.reading_bar))
+            if self._reading_mode:
+                for w in self._header_widgets():
+                    w.hide()
+                rc = self._right_panel()
+                if rc is not None:
+                    rc.hide()
+                self.reading_bar.setMaximumHeight(46)
+                if bar_eff is not None:
+                    bar_eff.setOpacity(1.0)
+            else:
+                for w in self._header_widgets():
+                    w.show()
+                    w.setMaximumHeight(self._QWIDGET_MAX)
+                    eff = self._chrome_effects.get(id(w))
+                    if eff is not None:
+                        eff.setOpacity(1.0)
+                rc = self._right_panel()
+                if rc is not None:
+                    rc.show()
+                    rc.setMinimumWidth(0)
+                    rc.setMaximumWidth(self._QWIDGET_MAX)
+                    rc.setFixedWidth(int(getattr(self, "_right_width", 250) or 250))
+                    eff = self._chrome_effects.get(id(rc))
+                    if eff is not None:
+                        eff.setOpacity(1.0)
+                self.reading_bar.hide()
+                self.reading_bar.setMaximumHeight(0)
+                if bar_eff is not None:
+                    bar_eff.setOpacity(1.0)
+
+        group.finished.connect(_finished)
+        self._chrome_group = group
+        group.start()
+
+    def scroll_wall_to_top(self):
+        """Кнопка мини-плашки: возвращает полный профиль и плавно крутит
+        стену к началу."""
+        bar = self.feed_scroll.verticalScrollBar()
+        self._restoring_scroll = True
+        try:
+            self.set_reading_mode(False)
+        except Exception:
+            pass
+        anim = QPropertyAnimation(bar, b"value", self)
+        anim.setDuration(320)
+        anim.setEasingCurve(QEasingCurve(QEasingCurve.OutCubic))
+        anim.setStartValue(int(bar.value()))
+        anim.setEndValue(0)
+
+        def _clear_guard():
+            self._restoring_scroll = False
+
+        anim.finished.connect(_clear_guard)
+        anim.start()
+        self._scroll_top_anim = anim
 
     # --- Этап 6: плашки «МУЗЫКА» и «ГРУППЫ» правой колонки ---
 
@@ -1158,6 +1486,11 @@ class ProfilePage(BasePage):
         self.cover.set_spec(self.profile.get("cover"))
         self.avatar.set_spec(self.profile.get("avatar"))
         self.avatar.set_frame(self.profile.get("frame"))
+        rb_av = getattr(self, "rb_avatar", None)
+        if rb_av is not None:
+            rb_av.set_spec(self.profile.get("avatar"))
+            rb_av.set_frame(self.profile.get("frame"))
+        self._sync_reading_bar()
         is_img = (self.profile.get("cover") or {}).get("kind") == "image"
         self.set_offset_visible(is_img)
         if is_img:
@@ -1174,3 +1507,7 @@ class ProfilePage(BasePage):
         self.cover.update()
         self.avatar.update()
         self._refresh_friends_icon()
+        self._style_reading_bar()
+        rb = getattr(self, "reading_bar", None)
+        if rb is not None:
+            rb.update()
