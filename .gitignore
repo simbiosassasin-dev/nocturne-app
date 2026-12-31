@@ -28,6 +28,9 @@ sync.json
 services.json
 profile_music/
 profile_groups/
+feed.json
+feed_media/
+feed_cache/
 
 # --- Логи и временные файлы ---
 *.log

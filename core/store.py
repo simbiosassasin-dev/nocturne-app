@@ -424,6 +424,7 @@ DEFAULT_PROFILE = {
     "chats": {},
     "music": [],                         # личный плейлист профиля (Этап 6)
     "groups": [],                        # локальные группы/блоги (Этап 6)
+    "friends": [],                       # друзья круга / P2P-контакты (Этап 8)
 }
 
 
@@ -459,6 +460,18 @@ def load_profile():
         g["posts"] = [p for p in g["posts"] if isinstance(p, dict)]
         groups.append(g)
     out["groups"] = groups
+    friends = []
+    for f in out.get("friends") or []:
+        if not isinstance(f, dict) or not f.get("id") or str(f["id"]) == "me":
+            continue
+        rec = dict(f)
+        rec["id"] = str(f["id"])
+        rec["name"] = str(f.get("name") or f["id"])
+        rec["confirmed"] = bool(f.get("confirmed"))
+        rec["token"] = str(f.get("token") or "")
+        rec["device"] = str(f.get("device") or "")
+        friends.append(rec)
+    out["friends"] = friends
     return out
 
 
@@ -649,6 +662,177 @@ def profile_group_delete_post(profile, gid, pid):
     before = len(g.get("posts") or [])
     g["posts"] = [p for p in g.get("posts") or [] if str(p.get("id")) != str(pid)]
     return len(g["posts"]) != before
+
+
+# --- Этап 8: друзья круга и состояние «Ленты круга» / Историй ---
+
+# Встроенные контакты круга (guide из локального чата — подтверждённый друг).
+# Записи в profile["friends"] с тем же id переопределяют встроенные поля
+# (например, можно снять confirmed или привязать token сопряжённого устройства).
+BUILTIN_FRIENDS = [
+    {"id": "guide", "name": "Hollow Guide", "confirmed": True,
+     "builtin": True, "state": "game", "note": "В игре: Hollow Smile",
+     "token": "", "device": ""},
+]
+
+DEFAULT_FEED = {
+    "stories": [],          # активные истории (свои + друзей), TTL 24 ч
+    "posts": [],            # посты ленты и синхронизированные посты/статусы друзей
+    "viewed": [],           # id просмотренных историй
+    "social": {},           # реакции/комментарии к постам стены/групп в контексте ленты
+    "deleted": {"stories": {}, "posts": {}},   # tombstones id/uid -> ts удаления
+}
+
+
+def load_friends(profile=None):
+    """Все друзья/контакты круга (без «me»): встроенные + из profile.json."""
+    pr = profile if isinstance(profile, dict) else load_profile()
+    custom = {str(f["id"]): f for f in (pr.get("friends") or [])
+              if isinstance(f, dict) and f.get("id") and str(f["id"]) != "me"}
+    out = []
+    seen = set()
+    for b in BUILTIN_FRIENDS:
+        rec = dict(b)
+        rec.update(custom.get(rec["id"], {}))
+        rec["id"] = str(rec["id"])
+        rec["confirmed"] = bool(rec.get("confirmed"))
+        out.append(rec)
+        seen.add(rec["id"])
+    for fid, f in custom.items():
+        if fid in seen:
+            continue
+        rec = dict(f)
+        rec["id"] = fid
+        rec["confirmed"] = bool(f.get("confirmed"))
+        out.append(rec)
+    return out
+
+
+def friend_by_id(fid, profile=None):
+    fid = str(fid or "")
+    for f in load_friends(profile):
+        if f["id"] == fid:
+            return f
+    return None
+
+
+def friend_display(fid, profile=None):
+    f = friend_by_id(fid, profile)
+    if f and f.get("name"):
+        return str(f["name"])
+    return str(fid or "Друг")
+
+
+def confirmed_friend_ids(profile=None):
+    """Множество id подтверждённых друзей (только confirmed=True)."""
+    return {f["id"] for f in load_friends(profile) if f.get("confirmed")}
+
+
+def is_confirmed_friend(fid, profile=None):
+    f = friend_by_id(fid, profile)
+    return bool(f and f.get("confirmed"))
+
+
+def upsert_friend(fid, name="", confirmed=None, token="", device="", state="", note=""):
+    """Добавляет или обновляет контакт круга в profile.json."""
+    fid = str(fid or "").strip()
+    if not fid or fid == "me":
+        raise ValueError("Некорректный id друга")
+    pr = load_profile()
+    existing = None
+    for f in pr.get("friends") or []:
+        if str(f.get("id")) == fid:
+            existing = f
+            break
+    base = friend_by_id(fid, pr) or {}
+    if existing is None:
+        existing = {"id": fid}
+        pr.setdefault("friends", []).append(existing)
+    existing["name"] = str(name or existing.get("name") or base.get("name") or fid)[:60]
+    if confirmed is not None:
+        existing["confirmed"] = bool(confirmed)
+    elif "confirmed" not in existing:
+        existing["confirmed"] = bool(base.get("confirmed", False))
+    if token or "token" in base:
+        existing["token"] = str(token or existing.get("token") or base.get("token") or "")
+    if device or "device" in base:
+        existing["device"] = str(device or existing.get("device") or base.get("device") or "")
+    if state:
+        existing["state"] = str(state)[:30]
+    if note:
+        existing["note"] = str(note)[:120]
+    save_profile(pr)
+    return friend_by_id(fid)
+
+
+def confirm_friend(fid, name="", token="", device=""):
+    """Подтверждает друга из списка контактов (разрешает P2P истории/ленту)."""
+    return upsert_friend(fid, name=name, confirmed=True, token=token, device=device)
+
+
+def set_friend_confirmed(fid, confirmed):
+    return upsert_friend(fid, confirmed=bool(confirmed))
+
+
+def confirmed_friend_for_token(token="", friend_id="", profile=None):
+    """Находит подтверждённого друга по id контакта и/или токену сопряжения.
+
+    Если у контакта задан token — токен запроса обязан совпадать. Без friend_id
+    ищет по самому токену (token / id / device)."""
+    token = str(token or "")
+    friend_id = str(friend_id or "")
+    if friend_id:
+        f = friend_by_id(friend_id, profile)
+        if not f or not f.get("confirmed"):
+            return None
+        ftok = str(f.get("token") or "")
+        if token and ftok and ftok != token:
+            return None
+        return f
+    if not token:
+        return None
+    for f in load_friends(profile):
+        if not f.get("confirmed"):
+            continue
+        if (str(f.get("token") or "") == token
+                or str(f.get("id")) == token
+                or (f.get("device") and str(f.get("device")) == token)):
+            return f
+    return None
+
+
+def load_feed():
+    data = load_json(paths.FEED, {})
+    if not isinstance(data, dict):
+        data = {}
+    out = {k: copy.deepcopy(v) for k, v in DEFAULT_FEED.items()}
+    out.update(data)
+    for k in ("stories", "posts", "viewed"):
+        if not isinstance(out.get(k), list):
+            out[k] = []
+    if not isinstance(out.get("social"), dict):
+        out["social"] = {}
+    if not isinstance(out.get("deleted"), dict):
+        out["deleted"] = {"stories": {}, "posts": {}}
+    for k in ("stories", "posts"):
+        if not isinstance(out["deleted"].get(k), dict):
+            out["deleted"][k] = {}
+    return out
+
+
+def save_feed(data):
+    save_json(paths.FEED, data)
+
+
+def load_stories():
+    """Сырые записи историй из feed.json (фильтрация TTL — в core/feed.py)."""
+    return load_feed()["stories"]
+
+
+def save_stories(stories):
+    d = load_feed()
+    d["stories"] = list(stories or [])
+    save_feed(d)
 
 
 def load_deleted():

@@ -14,7 +14,7 @@ import time
 
 import flet as ft
 
-from core import (layout as layout_mod, paths, player, search as search_mod,
+from core import (feed, layout as layout_mod, paths, player, search as search_mod,
                   store, sync as sync_mod, themes)
 
 try:
@@ -36,6 +36,7 @@ TABS = [
     ("prefs", "Вкусы", "⚙"),
     ("playlists", "Плейлисты", "≡"),
     ("profile", "Профиль", "☥"),
+    ("feed", "Лента", "◌"),
     ("sync", "Синхронизация", "⇄"),
 ]
 
@@ -47,6 +48,7 @@ TAB_ICONS = {
     "prefs": ft.Icons.TUNE,
     "playlists": ft.Icons.LIBRARY_MUSIC,
     "profile": ft.Icons.PERSON,
+    "feed": ft.Icons.DYNAMIC_FEED,
     "sync": ft.Icons.SYNC,
 }
 
@@ -115,6 +117,11 @@ def fmt_dur(sec):
     if sec < 3600:
         return f"{sec // 60} мин"
     return f"{sec // 3600} ч {sec % 3600 // 60} мин"
+
+
+def _story_left_label(story):
+    left = int((story or {}).get("expires") or 0) - int(time.time())
+    return "осталось " + fmt_dur(max(0, left))
 
 
 def hexrgba(color, alpha=1.0):
@@ -226,6 +233,17 @@ class NocturneApp:
         self.track_picker_open = False  # выбор трека из «Моей музыки»
         self._editing_post = None       # правится запись блога (✎) или None
         self._file_picker = None
+        # --- Этап 8: «Лента круга» и «Истории на 24 часа» ---
+        self.feed_draft = ""
+        self.feed_image = None
+        self.feed_sticker = None
+        self.story_form_open = False
+        self.story_image = None
+        self.story_text_draft = ""
+        self.story_sticker = None
+        self.story_track_on = True
+        self.story_view = None          # {"author_id", "index"} открытого просмотра
+        self.comment_drafts = {}
         # Имя/Фамилия профиля (сохраняются через profile_cards.save_name)
         _prof = store.load_profile()
         self.first_name = str(_prof.get("first_name") or "")
@@ -705,6 +723,8 @@ class NocturneApp:
             return self._tab_prefs()
         if self.tab == "profile":
             return self._tab_profile(st, q)
+        if self.tab == "feed":
+            return self._tab_feed(st, q)
         return self._tab_sync()
 
     # --- общие виджеты ---
@@ -1613,6 +1633,485 @@ class NocturneApp:
     def _toggle_card(self, key):
         self._expanded_card = None if self._expanded_card == key else str(key)
         self.redraw()
+
+    # --- Этап 8: «Лента круга» и «Истории на 24 часа» (паритет с ПК) ---
+
+    def _safe_redraw(self):
+        try:
+            self.redraw()
+        except Exception:
+            pass
+
+    def _flet_image(self, path, height=240, fit=None):
+        """Локальная картинка для Flet (байты в src — работает и в APK, и в web)."""
+        p = str(path or "")
+        if not p or not os.path.isfile(p):
+            return None
+        try:
+            raw = open(p, "rb").read()
+            if len(raw) > feed.POST_IMAGE_MAX_BYTES * 2:
+                raw = feed.compress_image(raw, 1080, feed.STORY_MAX_BYTES)
+            return ft.Image(src=raw, height=height, fit=fit or ft.BoxFit.COVER,
+                            border_radius=10)
+        except Exception:
+            return None
+
+    def _feed_open_story_form(self, e=None):
+        self.story_form_open = not getattr(self, "story_form_open", False)
+        if not self.story_form_open:
+            self.story_image = None
+        self._safe_redraw()
+
+    def _feed_close_story_form(self, e=None):
+        self.story_form_open = False
+        self._safe_redraw()
+
+    def _feed_open_story_view(self, author_id, index=0):
+        stories = feed.active_stories(str(author_id))
+        if not stories:
+            self.toast("Нет активных историй — все истекли")
+            self._safe_redraw()
+            return None
+        idx = max(0, min(int(index), len(stories) - 1))
+        feed.mark_story_viewed(stories[idx]["id"])
+        self.story_view = {"author_id": str(author_id), "index": idx}
+        self._safe_redraw()
+        return self.story_view
+
+    def _feed_close_story_view(self, e=None):
+        self.story_view = None
+        self._safe_redraw()
+
+    def _feed_story_step(self, delta, e=None):
+        sv = getattr(self, "story_view", None)
+        if not sv:
+            return None
+        stories = feed.active_stories(sv.get("author_id"))
+        if not stories:
+            self.story_view = None
+            self._safe_redraw()
+            return None
+        idx = int(sv.get("index") or 0) + int(delta)
+        if idx < 0:
+            idx = 0
+        if idx >= len(stories):
+            self.story_view = None
+            self._safe_redraw()
+            return None
+        feed.mark_story_viewed(stories[idx]["id"])
+        self.story_view = {"author_id": sv["author_id"], "index": idx}
+        self._safe_redraw()
+        return self.story_view
+
+    def publish_story_from_form(self, text=None, image=None, sticker="keep",
+                                track=None, include_track=None):
+        txt = getattr(self, "story_text_draft", "") if text is None else str(text or "")
+        img = getattr(self, "story_image", None) if image is None else image
+        st = getattr(self, "story_sticker", None) if sticker == "keep" else sticker
+        if include_track is None:
+            include_track = bool(getattr(self, "story_track_on", True))
+        tr = track if track is not None else (feed.current_track() if include_track else None)
+        try:
+            s = feed.create_story(image_path=img, text=txt, sticker=st,
+                                  track=tr, include_track=False)
+        except ValueError as exc:
+            self.toast(str(exc))
+            return None
+        self.story_text_draft = ""
+        self.story_image = None
+        self.story_sticker = None
+        self.story_form_open = False
+        self.toast("История опубликована на 24 часа")
+        self._safe_redraw()
+        return s
+
+    def publish_feed_post(self, text=None, image=None, sticker="keep", track=None):
+        txt = getattr(self, "feed_draft", "") if text is None else str(text or "")
+        img = getattr(self, "feed_image", None) if image is None else image
+        st = getattr(self, "feed_sticker", None) if sticker == "keep" else sticker
+        try:
+            p = feed.publish_post(text=txt, image_path=img, sticker=st, track=track)
+        except ValueError as exc:
+            self.toast(str(exc))
+            return None
+        self.feed_draft = ""
+        self.feed_image = None
+        self.feed_sticker = None
+        self.toast("Запись опубликована в Ленте круга")
+        self._safe_redraw()
+        return p
+
+    async def _pick_story_image(self, e=None):
+        try:
+            files = await self._get_file_picker().pick_files(
+                allow_multiple=False, file_type=ft.FilePickerFileType.IMAGE)
+        except Exception as exc:
+            self.toast("Выбор картинки недоступен: " + str(exc)[:80])
+            return
+        paths_ = [f.path for f in (files or []) if getattr(f, "path", None)]
+        if paths_:
+            self.story_image = str(paths_[0])
+            self.toast("Фото истории выбрано")
+            self._safe_redraw()
+
+    async def _pick_feed_image(self, e=None):
+        try:
+            files = await self._get_file_picker().pick_files(
+                allow_multiple=False, file_type=ft.FilePickerFileType.IMAGE)
+        except Exception as exc:
+            self.toast("Выбор картинки недоступен: " + str(exc)[:80])
+            return
+        paths_ = [f.path for f in (files or []) if getattr(f, "path", None)]
+        if paths_:
+            self.feed_image = str(paths_[0])
+            self.toast("Картинка для поста выбрана")
+            self._safe_redraw()
+
+    def _feed_story_react(self, emoji, story_id):
+        feed.react_to_story(story_id, emoji)
+        self._safe_redraw()
+
+    def _feed_story_reply(self, story_id):
+        drafts = getattr(self, "comment_drafts", None)
+        if drafts is None:
+            drafts = self.comment_drafts = {}
+        key = f"reply:{story_id}"
+        txt = str(drafts.get(key) or "").strip()
+        if not txt:
+            return None
+        rep = feed.reply_to_story(story_id, txt)
+        if rep:
+            drafts[key] = ""
+            self.toast("Ответ отправлен")
+            self._safe_redraw()
+        return rep
+
+    def _feed_post_react(self, key, emoji):
+        feed.toggle_reaction(key, emoji)
+        self._safe_redraw()
+
+    def _feed_post_comment(self, key):
+        drafts = getattr(self, "comment_drafts", None)
+        if drafts is None:
+            drafts = self.comment_drafts = {}
+        txt = str(drafts.get(key) or "").strip()
+        if not txt:
+            return None
+        c = feed.add_comment(key, txt)
+        if c:
+            drafts[key] = ""
+            self._safe_redraw()
+        return c
+
+    def _feed_publish_ritual(self, e=None):
+        feed.publish_ritual_status()
+        self.toast("Статус ритуала в ленте")
+        self._safe_redraw()
+
+    def _stories_strip_flet(self):
+        t = self._colors()
+        compact = getattr(self, "layout_mode", "mobile") == "mobile"
+        d = 52 if compact else 62
+        groups = feed.stories_by_author()
+        rings = []
+
+        # Кружок «+ История»
+        add_inner = ft.Container(
+            content=ft.Text("＋", size=24, color=t["gold"],
+                            text_align=ft.TextAlign.CENTER),
+            width=d, height=d, border_radius=d,
+            alignment=ft.Alignment(0, 0),
+            bgcolor=hexrgba(t["panel2"], 0.95),
+            border=ft.Border.all(2, t["blood"]),
+        )
+        rings.append(ft.Container(
+            content=ft.Column([
+                add_inner,
+                ft.Text("История", size=10, color=t["gold"], max_lines=1,
+                        text_align=ft.TextAlign.CENTER),
+            ], spacing=3, tight=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+            width=d + 14, on_click=self._feed_open_story_form,
+        ))
+
+        for g in groups:
+            aid = g["author_id"]
+            ring_color = t["gold"] if g["unviewed"] else hexrgba(t["ash"], 0.45)
+            glyph = "☥" if aid == "me" else ("☠" if aid == "guide" else "✦")
+            circle = ft.Container(
+                content=ft.Container(
+                    content=ft.Text(glyph, size=20, color=t["gold"],
+                                    text_align=ft.TextAlign.CENTER),
+                    width=d - 8, height=d - 8, border_radius=d,
+                    alignment=ft.Alignment(0, 0),
+                    bgcolor=t["panel2"],
+                    border=ft.Border.all(2, t["panel"]),
+                ),
+                width=d, height=d, border_radius=d + 4,
+                alignment=ft.Alignment(0, 0),
+                border=ft.Border.all(2, ring_color),
+            )
+            # бейдж числа историй (≤ 3)
+            name = "Мои" if aid == "me" else str(g["author"])
+            cap = ft.Row([
+                ft.Text(name, size=10, color=t["bone"] if g["unviewed"] else t["ash"],
+                        max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+            ], alignment=ft.MainAxisAlignment.CENTER, tight=True)
+            col = ft.Column([
+                circle,
+                cap,
+                ft.Text(f"{g['count']}/{feed.STORY_MAX_PER_USER}" + (" · нов." if g["unviewed"] else ""),
+                        size=9, color=t["gold"] if g["unviewed"] else t["ash"],
+                        text_align=ft.TextAlign.CENTER, max_lines=1),
+            ], spacing=3, tight=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+            rings.append(ft.Container(content=col, width=d + 14,
+                                      on_click=lambda e, a=aid: self._feed_open_story_view(a, 0)))
+
+        strip = ft.Row(rings, spacing=8, scroll=ft.ScrollMode.AUTO,
+                       vertical_alignment=ft.CrossAxisAlignment.START)
+        return self._card(ft.Column([
+            self._section("Истории · 24 часа",
+                          trailing=self._btn("+ История", self._feed_open_story_form,
+                                             tone="gold", height=32, text_size=11)),
+            strip,
+        ], spacing=10), pad=12 if compact else 14)
+
+    def _story_form_flet(self):
+        t = self._colors()
+        left = max(0, feed.STORY_MAX_PER_USER - feed.stories_count())
+        att = []
+        if getattr(self, "story_image", None):
+            att.append(ft.Text("🖼 Фото прикреплено", size=11, color=t["gold"]))
+        if getattr(self, "story_sticker", None):
+            att.append(ft.Text("✦ Стикер Hollow Smile", size=11, color=t["gold"]))
+        return self._card(ft.Column([
+            self._card_head(ft.Icons.AUTO_STORIES, "Новая история на 24 часа",
+                            actions=[self._icon_btn(ft.Icons.CLOSE, self._feed_close_story_form,
+                                                    size=32, icon_size=16)]),
+            self._muted(f"Активно {feed.stories_count()} из {feed.STORY_MAX_PER_USER} · "
+                        f"свободно {left}. Фото ≤1080 px и <500 КБ. Только друзьям."),
+            self._input(value=getattr(self, "story_text_draft", ""),
+                        placeholder="Короткая подпись (до 220 символов)",
+                        on_change=lambda e: setattr(self, "story_text_draft", e.control.value or ""),
+                        max_length=feed.STORY_MAX_TEXT, height=42),
+            ft.Row([
+                self._btn("Фото…", self._pick_story_image, tone="plain", height=34, text_size=11),
+                self._btn("Стикер Hollow Smile",
+                          lambda e: (setattr(self, "story_sticker", dict(feed.DEFAULT_STORY_STICKER)),
+                                     self._safe_redraw()),
+                          tone="gold", height=34, text_size=11),
+            ], spacing=6, wrap=True),
+            ft.Checkbox(label="Трек сейчас («Слушает сейчас…», без аудио)",
+                        value=bool(getattr(self, "story_track_on", True)),
+                        on_change=lambda e: setattr(self, "story_track_on", bool(e.control.value)),
+                        label_style=ft.TextStyle(size=11, color=t["ash"])),
+            ft.Row(att, spacing=10, wrap=True) if att else ft.Container(height=0),
+            self._btn("Опубликовать историю",
+                      lambda e: self.publish_story_from_form(),
+                      tone="primary", height=40, bold=True),
+        ], spacing=8))
+
+    def _story_viewer_flet(self):
+        t = self._colors()
+        sv = getattr(self, "story_view", None)
+        if not sv:
+            return None
+        stories = feed.active_stories(sv.get("author_id"))
+        if not stories:
+            return None
+        idx = max(0, min(int(sv.get("index") or 0), len(stories) - 1))
+        s = stories[idx]
+        frac = (idx + 1) / float(len(stories))
+        bar = ft.ProgressBar(value=round(frac, 3), color=t["gold"], bgcolor=t["panel2"], height=5)
+        img = self._flet_image(s.get("image"), height=240, fit=ft.BoxFit.CONTAIN)
+        if img is None:
+            img = ft.Container(
+                content=ft.Text("✦", size=40, color=t["gold"], text_align=ft.TextAlign.CENTER),
+                height=110, border_radius=12, alignment=ft.Alignment(0, 0),
+                bgcolor=hexrgba(t["panel2"], 0.7),
+            )
+        st_lbl = ""
+        if s.get("sticker"):
+            st_lbl = "✦ Стикер: " + str(s["sticker"].get("id") or "Hollow Smile")
+        drafts = getattr(self, "comment_drafts", None)
+        if drafts is None:
+            drafts = self.comment_drafts = {}
+        rkey = f"reply:{s['id']}"
+        rep_row = ft.Row([
+            ft.Container(
+                expand=True,
+                content=self._input(
+                    value=drafts.get(rkey, ""), placeholder="Ответить автору…", height=38,
+                    on_change=lambda e, k=rkey: drafts.__setitem__(k, e.control.value or "")),
+            ),
+            self._btn("Отправить", lambda e, sid=s["id"]: self._feed_story_reply(sid),
+                      tone="primary", height=38, text_size=11),
+        ], spacing=6)
+        rxn = ft.Row([
+            self._btn(emo, lambda e, em=emo, sid=s["id"]: self._feed_story_react(em, sid),
+                      tone="plain", height=30, text_size=12)
+            for emo in feed.REACTION_EMOJIS[:4]
+        ], spacing=6)
+        cols = [
+            bar,
+            ft.Row([
+                ft.Text(f"{s.get('author')} · {idx + 1}/{len(stories)}", size=13,
+                        weight=ft.FontWeight.W_700, color=t["bone"], expand=True),
+                self._muted(_story_left_label(s)),
+                self._icon_btn(ft.Icons.CLOSE, self._feed_close_story_view,
+                               size=32, icon_size=16),
+            ], spacing=6),
+            img,
+        ]
+        if s.get("text"):
+            cols.append(ft.Text(s["text"], size=13, color=t["bone"], max_lines=4))
+        if st_lbl:
+            cols.append(ft.Text(st_lbl, size=11, color=t["gold"]))
+        if s.get("track_label"):
+            cols.append(ft.Text("♫ " + s["track_label"], size=11, color=t["gold"], max_lines=2))
+        cols.append(rxn)
+        if s.get("replies"):
+            cols.append(self._muted(f"Ответов: {len(s['replies'])}", size=10))
+        cols.extend([
+            rep_row,
+            ft.Row([
+                self._btn("‹ Пред.", lambda e: self._feed_story_step(-1),
+                          tone="muted", height=32, text_size=11),
+                self._btn("След. ›", lambda e: self._feed_story_step(1),
+                          tone="muted", height=32, text_size=11),
+            ], spacing=8),
+        ])
+        return self._card(ft.Column(cols, spacing=8), highlight=True, border_color=t["gold"])
+
+    def _feed_composer_flet(self):
+        t = self._colors()
+        att = []
+        if getattr(self, "feed_image", None):
+            att.append(ft.Text("🖼 Фото выбрано", size=11, color=t["gold"]))
+        if getattr(self, "feed_sticker", None):
+            att.append(ft.Text("✦ Hollow Smile", size=11, color=t["gold"]))
+        return self._card(ft.Column([
+            self._section("Запись в круг"),
+            self._input(value=getattr(self, "feed_draft", ""),
+                        placeholder="Поделись с друзьями, группами или ритуалом…",
+                        on_change=lambda e: setattr(self, "feed_draft", e.control.value or "")),
+            ft.Row([
+                self._btn("Фото", self._pick_feed_image, height=34, text_size=11),
+                self._btn("Стикер",
+                          lambda e: (setattr(self, "feed_sticker", dict(feed.DEFAULT_STORY_STICKER)),
+                                     self._safe_redraw()),
+                          height=34, text_size=11),
+                self._btn("☽ Ритуал", self._feed_publish_ritual,
+                          tone="gold", height=34, text_size=11),
+            ], spacing=6, wrap=True),
+            ft.Row(att, spacing=10) if att else ft.Container(height=0),
+            self._btn("Опубликовать", lambda e: self.publish_feed_post(),
+                      tone="primary", height=40, bold=True),
+        ], spacing=8))
+
+    def _feed_post_card_flet(self, item):
+        t = self._colors()
+        t_col = t
+        key = str(item.get("key"))
+        rows = [
+            ft.Row([
+                ft.Column([
+                    ft.Text(str(item.get("author") or "Друг"), size=13,
+                            weight=ft.FontWeight.W_700, color=t_col["bone"], max_lines=1),
+                    ft.Text(str(item.get("origin_label") or ""), size=10,
+                            color=t_col["gold"], max_lines=1),
+                ], spacing=2, tight=True, expand=True),
+                self._muted(time.strftime("%d.%m %H:%M", time.localtime(int(item.get("ts") or 0))),
+                            size=10, max_lines=1),
+            ], spacing=8),
+        ]
+        if item.get("kind") == "ritual":
+            rows.append(ft.Text("☽ Музыкальный ритуал", size=11, color=t_col["gold"]))
+        if item.get("text"):
+            rows.append(ft.Text(str(item["text"]), size=13, color=t_col["bone"]))
+        img = self._flet_image(item.get("image"), height=210, fit=ft.BoxFit.COVER)
+        if img is not None:
+            rows.append(img)
+        if item.get("track_label"):
+            rows.append(ft.Text("♫ " + str(item["track_label"]), size=11, color=t_col["gold"]))
+        reacted = set(item.get("reacted") or [])
+        reactions = item.get("reactions") or {}
+        chips = []
+        for emo in feed.REACTION_EMOJIS[:4]:
+            cnt = int(reactions.get(emo) or 0)
+            lbl = f"{emo} {cnt}" if cnt else emo
+            chips.append(self._btn(
+                lbl, lambda e, k=key, em=emo: self._feed_post_react(k, em),
+                tone="gold" if emo in reacted else "plain", height=30, text_size=11))
+        rows.append(ft.Row(chips, spacing=5, wrap=True))
+        comments = item.get("comments") or []
+        for c in comments[-3:]:
+            rows.append(self._muted(f"{c.get('author')}: {c.get('text')}", size=11, max_lines=2))
+        drafts = getattr(self, "comment_drafts", None)
+        if drafts is None:
+            drafts = self.comment_drafts = {}
+        rows.append(ft.Row([
+            ft.Container(
+                expand=True,
+                content=self._input(
+                    value=drafts.get(key, ""), placeholder="Комментарий…", height=36,
+                    on_change=lambda e, k=key: drafts.__setitem__(k, e.control.value or "")),
+            ),
+            self._btn("→", lambda e, k=key: self._feed_post_comment(k),
+                      tone="gold", height=36, width=44),
+        ], spacing=6))
+        return self._card(ft.Column(rows, spacing=8), pad=12)
+
+    def _tab_feed(self, st, q):
+        t = self._colors()
+        mode = getattr(self, "layout_mode", "mobile")
+        out = []
+        viewer = self._story_viewer_flet()
+        if viewer is not None:
+            out.append(viewer)
+        out.append(self._stories_strip_flet())
+        if getattr(self, "story_form_open", False):
+            out.append(self._story_form_flet())
+        out.append(self._feed_composer_flet())
+
+        items = feed.circle_feed()
+        cards = [self._feed_post_card_flet(it) for it in items]
+        if mode == "tablet":
+            # Планшет (≥ 700 px): информационная панель круга + 2 колонки карточек
+            side = ft.Column([
+                self._card(ft.Column([
+                    self._card_head(ft.Icons.GROUPS, "Круг друзей"),
+                    self._muted("P2P-обмен историями и постами — только с подтверждёнными друзьями."),
+                    self._muted(f"Активных историй: {len(feed.active_stories())}"),
+                    self._muted("Лимит кэша медиа: 500 МБ (LRU)."),
+                ], spacing=6), pad=12),
+                self._card(ft.Column([
+                    self._card_head(ft.Icons.MUSIC_NOTE, "Ритуал сейчас"),
+                    self._muted(feed.current_ritual()["text"], color=t["gold"], max_lines=3),
+                ], spacing=6), pad=12),
+            ], spacing=10, width=250)
+            left = [self._section(f"Лента круга · {len(items)}")]
+            if not cards:
+                left.append(self._inline_empty("◌", "Пока тихо — опубликуй первый пост круга"))
+            else:
+                col1 = cards[0::2]
+                col2 = cards[1::2]
+                left.append(ft.Row([
+                    ft.Column(col1, spacing=10, expand=True,
+                              alignment=ft.MainAxisAlignment.START),
+                    ft.Column(col2, spacing=10, expand=True,
+                              alignment=ft.MainAxisAlignment.START),
+                ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.START))
+            out.append(ft.Row([
+                ft.Column(left, spacing=10, expand=True,
+                          alignment=ft.MainAxisAlignment.START),
+                side,
+            ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.START))
+        else:
+            out.append(self._section(f"Лента круга · {len(items)}"))
+            if not cards:
+                out.append(self._inline_empty("◌", "Опубликуй первый пост — его увидят только друзья круга"))
+            out.extend(cards)
+        return out
 
     def _contact_avatar(self, fid):
         """Локальный аватар-руна вместо Qt-аватаров десктопа."""

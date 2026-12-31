@@ -13,15 +13,48 @@ import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import paths, store
+from . import feed, paths, store
 
 DEFAULT_PORT = 8750
 DISCOVER_PORT = 8751
 DISCOVER_MAGIC = b"NOCTURNE_DISCOVER_V1"
 SYNC_INTERVAL = 12
+MAX_HTTP_BODY_BYTES = feed.MAX_SYNC_PACKET_BYTES + 131072
+
+
+def _resolve_feed_friend(cfg, token, friend_id=""):
+    """Возвращает подтверждённого друга, которому принадлежит токен, или None.
+
+    Токен должен быть в cfg['tokens'] (сопряжённое устройство) И быть привязан
+    к подтверждённому другу из списка контактов (friend['token'] или
+    paired[].friend_id). Явно переданный friend_id не может подменять владельца
+    токена. Все остальные (не сопряжённые, не привязанные, неподтверждённые)
+    получают None — доступ к историям/ленте запрещён.
+    """
+    token = str(token or "")
+    friend_id = str(friend_id or "")
+    if not token or token not in (cfg.get("tokens") or []):
+        return None
+    for f in store.load_friends():
+        if f.get("confirmed") and str(f.get("token") or "") == token:
+            if friend_id and friend_id != f["id"]:
+                return None
+            return f
+    for entry in cfg.get("paired") or []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("token") or "") == token and entry.get("friend_id"):
+            fid = str(entry["friend_id"])
+            if friend_id and friend_id != fid:
+                return None
+            f = store.friend_by_id(fid)
+            if f and f.get("confirmed"):
+                return f
+    return None
 
 
 def default_config():
@@ -97,16 +130,42 @@ class SyncServer:
                 self.wfile.write(body)
 
             def _read_json(self):
+                self._body_error = ""
                 try:
                     n = int(self.headers.get("Content-Length", "0"))
-                    return json.loads(self.rfile.read(n).decode("utf-8", "ignore"))
                 except Exception:
+                    self._body_error = "bad_length"
+                    return {}
+                if n < 0 or n > MAX_HTTP_BODY_BYTES:
+                    self._body_error = "too_large"
+                    return {}
+                try:
+                    raw = self.rfile.read(n) if n else b"{}"
+                    if len(raw) > MAX_HTTP_BODY_BYTES:
+                        self._body_error = "too_large"
+                        return {}
+                    return json.loads(raw.decode("utf-8", "ignore"))
+                except Exception:
+                    self._body_error = "bad_json"
                     return {}
 
             def _authorized(self):
                 tok = self.headers.get("X-Nocturne-Token", "")
                 with server.lock:
                     return bool(tok) and tok in server.cfg.get("tokens", [])
+
+            def _feed_friend(self, data=None):
+                tok = self.headers.get("X-Nocturne-Token", "")
+                fid = self.headers.get("X-Nocturne-Friend", "")
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                if not fid:
+                    fid = (qs.get("friend_id") or [""])[0]
+                if isinstance(data, dict) and data.get("friend_id") and not fid:
+                    fid = str(data.get("friend_id") or "")
+                with server.lock:
+                    cfg_copy = {"tokens": list(server.cfg.get("tokens") or []),
+                                "paired": list(server.cfg.get("paired") or [])}
+                return _resolve_feed_friend(cfg_copy, tok, fid)
 
             def do_GET(self):
                 path = self.path.split("?", 1)[0]
@@ -118,6 +177,14 @@ class SyncServer:
                 if path == "/pull":
                     return self._send(200, {"state": store.sync_snapshot(),
                                             "signature": snap_signature(store.sync_snapshot())})
+                if path == "/feed/pull":
+                    friend = self._feed_friend()
+                    if not friend:
+                        return self._send(403, {"ok": False, "error": "feed_for_friends_only",
+                                                "reason": "not_friend"})
+                    pkt = feed.build_sync_packet(recipient_id=friend["id"])
+                    return self._send(200, {"ok": True, "friend_id": friend["id"],
+                                            "sender_id": feed.my_peer_id(), "packet": pkt})
                 if path == "/status":
                     with server.lock:
                         return self._send(200, {"paired": len(server.cfg.get("tokens", [])),
@@ -128,8 +195,11 @@ class SyncServer:
             def do_POST(self):
                 path = self.path.split("?", 1)[0]
                 data = self._read_json()
+                if getattr(self, "_body_error", "") == "too_large":
+                    return self._send(413, {"ok": False, "error": "packet_too_large"})
                 if path == "/pair":
                     code = str(data.get("code") or "").strip()
+                    friend_id = str(data.get("friend_id") or "").strip()[:60]
                     with server.lock:
                         if code != str(server.cfg.get("code") or ""):
                             return self._send(403, {"error": "Неверный код сопряжения"})
@@ -137,11 +207,13 @@ class SyncServer:
                         server.cfg.setdefault("tokens", []).append(tok)
                         name = str(data.get("device_name") or "Устройство")[:60]
                         entries = server.cfg.setdefault("paired", [])
-                        if not any(x.get("token") == tok for x in entries):
-                            entries.append({"name": name, "token": tok, "ts": int(time.time())})
+                        if not any(isinstance(x, dict) and x.get("token") == tok for x in entries):
+                            entries.append({"name": name, "token": tok, "friend_id": friend_id,
+                                            "ts": int(time.time())})
                         save_config(server.cfg)
                     return self._send(200, {"ok": True, "token": tok,
-                                            "device": server.cfg.get("device_name")})
+                                            "device": server.cfg.get("device_name"),
+                                            "peer_friend_id": feed.my_peer_id()})
                 if not self._authorized():
                     return self._send(401, {"error": "not paired"})
                 if path == "/push":
@@ -150,6 +222,26 @@ class SyncServer:
                         return self._send(400, {"error": "bad state"})
                     merged = store.merge_and_apply(theirs)
                     return self._send(200, {"state": merged, "signature": snap_signature(merged)})
+                if path in ("/feed/push", "/feed/sync"):
+                    friend = self._feed_friend(data)
+                    if not friend:
+                        return self._send(403, {"ok": False, "error": "feed_for_friends_only",
+                                                "reason": "not_friend"})
+                    pkt = data.get("packet")
+                    if not isinstance(pkt, dict):
+                        pkt = data if data.get("kind") == "nocturne.circle_feed" else None
+                    if pkt is None:
+                        return self._send(400, {"ok": False, "reason": "bad_packet"})
+                    res = feed.ingest_sync_packet(pkt, friend_id=friend["id"], trusted=True)
+                    if not res.get("ok"):
+                        return self._send(400, res)
+                    if path == "/feed/sync":
+                        out = feed.build_sync_packet(recipient_id=friend["id"])
+                        return self._send(200, {"ok": True, "result": res,
+                                                "friend_id": friend["id"],
+                                                "sender_id": feed.my_peer_id(),
+                                                "packet": out})
+                    return self._send(200, res)
                 return self._send(404, {"error": "not found"})
 
         return Handler
@@ -183,7 +275,9 @@ class SyncServer:
         if self.running:
             return True
         try:
-            self.httpd = ThreadingHTTPServer(("0.0.0.0", int(self.cfg.get("port") or DEFAULT_PORT)),
+            port_cfg = self.cfg.get("port")
+            port = DEFAULT_PORT if port_cfg is None or port_cfg == "" else int(port_cfg)
+            self.httpd = ThreadingHTTPServer(("0.0.0.0", port),
                                              self._make_handler())
             self.httpd.daemon_threads = True
             self.running = True
@@ -241,11 +335,14 @@ def discover(timeout=1.2):
 
 
 class SyncClient:
-    def __init__(self, url="", token="", on_update=None):
+    def __init__(self, url="", token="", on_update=None, friend_id=""):
         self.url = (url or "").rstrip("/")
         self.token = token or ""
+        self.friend_id = friend_id or str(load_config().get("friend_id") or "")
+        self.peer_friend_id = str(load_config().get("peer_friend_id") or "")
         self.on_update = on_update
         self.last_error = ""
+        self.last_feed_error = ""
         self.last_sync = 0
         self.running = False
         self._wake = threading.Event()
@@ -255,23 +352,58 @@ class SyncClient:
         if not self.url:
             raise RuntimeError("Адрес сервера не задан")
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+        if data is not None and len(data) > MAX_HTTP_BODY_BYTES:
+            raise ValueError("Пакет синхронизации превышает лимит размера")
         req = urllib.request.Request(self.url + path, data=data, method=method,
                                      headers={"Content-Type": "application/json; charset=utf-8",
                                               "X-Nocturne-Token": self.token,
+                                              "X-Nocturne-Friend": self.friend_id or "",
                                               "User-Agent": "Nocturne/3.0"})
         with urllib.request.urlopen(req, timeout=8) as r:
             return json.loads(r.read().decode("utf-8", "ignore"))
 
-    def pair(self, code, device_name=None):
+    def pair(self, code, device_name=None, friend_id=""):
+        if friend_id:
+            self.friend_id = str(friend_id)
         res = self._request("POST", "/pair", {"code": str(code).strip(),
-                                              "device_name": device_name or store.DEVICE_NAME})
+                                              "device_name": device_name or store.DEVICE_NAME,
+                                              "friend_id": self.friend_id})
         self.token = res.get("token", "")
+        if res.get("peer_friend_id"):
+            self.peer_friend_id = str(res.get("peer_friend_id"))
         cfg = load_config()
         cfg["server_url"] = self.url
         cfg["token"] = self.token
+        cfg["friend_id"] = self.friend_id
+        cfg["peer_friend_id"] = self.peer_friend_id
         cfg["client_enabled"] = True
         save_config(cfg)
         return res
+
+    def feed_sync_once(self):
+        """Обмен историями и постами «Ленты круга» с сервером (только друзья)."""
+        if not self.url or not self.token:
+            return False
+        pkt = feed.build_sync_packet()
+        res = self._request("POST", "/feed/sync", {
+            "friend_id": self.friend_id,
+            "packet": pkt,
+        })
+        their = res.get("packet")
+        sender = str(self.peer_friend_id or res.get("sender_id") or "")
+        if isinstance(their, dict):
+            r = feed.ingest_sync_packet(their, sender_id=sender, trusted=True)
+            if not r.get("ok"):
+                self.last_feed_error = str(r.get("reason") or "rejected")
+                return False
+            changed = bool(r.get("stories") or r.get("posts"))
+            self.last_feed_error = ""
+            if changed and self.on_update:
+                try:
+                    self.on_update()
+                except Exception:
+                    pass
+        return True
 
     def sync_once(self):
         if not self.url or not self.token:
@@ -284,6 +416,13 @@ class SyncClient:
         after = snap_signature(store.sync_snapshot())
         self.last_sync = int(time.time())
         self.last_error = ""
+        try:
+            self.feed_sync_once()
+        except urllib.error.HTTPError as e:
+            # 403 (не друг) не роняет синхронизацию истории/плейлистов
+            self.last_feed_error = "feed http " + str(e.code)
+        except Exception as e:
+            self.last_feed_error = str(e)[:120]
         if after != before and self.on_update:
             try:
                 self.on_update()
@@ -331,7 +470,8 @@ class SyncManager:
         self.on_update = on_update
         self.server = SyncServer(cfg) if cfg.get("server_enabled") else None
         client_cfg = load_config()
-        self.client = SyncClient(client_cfg.get("server_url", ""), client_cfg.get("token", ""), on_update) \
+        self.client = SyncClient(client_cfg.get("server_url", ""), client_cfg.get("token", ""), on_update,
+                                 friend_id=client_cfg.get("friend_id", "")) \
             if client_cfg.get("client_enabled") else None
         if self.client:
             player_hook = lambda: self.client.trigger()
@@ -343,6 +483,11 @@ class SyncManager:
         self.client_up = False
 
     def start(self):
+        try:
+            feed.startup_cleanup()
+            feed.start_background_cleanup()
+        except Exception:
+            pass
         if self.server:
             self.server_up = self.server.start()
         if self.client:

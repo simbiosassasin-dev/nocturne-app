@@ -204,8 +204,8 @@ def run_flet_checks():
         check(False, f"импорт phone.ui с flet: {exc!r}")
         return
     check(hasattr(fui, "NocturneApp"), "NocturneApp импортируется")
-    check(len(fui.TAB_ICONS) == len(fui.TABS) == 7,
-          "иконки NavigationBar заданы для всех 7 вкладок")
+    check(len(fui.TAB_ICONS) == len(fui.TABS) == 8,
+          "иконки NavigationBar заданы для всех 8 вкладок (включая «Ленту» Этапа 8)")
     check(fui.PROFILE_SIDE_WIDTH >= 280,
           f"ширина боковой колонки Flet {fui.PROFILE_SIDE_WIDTH} ≥ 280")
     check(hasattr(fui.NocturneApp, "_on_resize"), "есть обработчик page resize")
@@ -239,7 +239,7 @@ def run_flet_checks():
     try:
         nav = app._build_nav_bar()
         check(len(nav.destinations) == len(fui.TABS),
-              "NavigationBar содержит 7 назначений")
+              f"NavigationBar содержит {len(fui.TABS)} назначений")
         mini = app._mini_row({"state": "playing", "title": "Трек",
                               "artist": "Исполнитель"})
         check(mini is not None, "мини-плеер собирается")

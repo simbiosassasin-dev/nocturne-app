@@ -18,8 +18,8 @@ from PySide6.QtWidgets import (
     QSlider, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from core import assets_registry, hub, paths, player, store, sync as sync_mod
-from desktop import anim, chat_ui, group_ui, hub_ui, profile_ui
+from core import assets_registry, feed, hub, paths, player, store, sync as sync_mod
+from desktop import anim, chat_ui, feed_ui, group_ui, hub_ui, profile_ui
 from desktop import service_ui
 from desktop import sticker_ui
 from desktop import themes
@@ -253,6 +253,7 @@ class MainWindow(QMainWindow):
 
         # --- Экраны ---
         self._add_page("profile", "Профиль", "◉", profile_ui.ProfilePage(self.signals))
+        self._add_page("feed", "Лента", "◌", feed_ui.FeedPage(self.signals))
         self._add_page("chat", "Чат", "✉", chat_ui.ChatPage(self.signals))
         self._add_page("search", "Поиск", "⌕", v.SearchPage(self.signals))
         self._add_page("queue", "Плеер", "▶", v.QueuePage(self.signals))
@@ -304,6 +305,13 @@ class MainWindow(QMainWindow):
         self.bridge.data_changed.connect(self.reload_all)
         self.bridge.notify.connect(self.toast)
         self.bridge.theme_changed.connect(self.apply_theme)
+
+        # Этап 8: стартовая автоочистка историй (> 24 ч) и фоновый GC кэша
+        try:
+            feed.startup_cleanup()
+            feed.start_background_cleanup()
+        except Exception:
+            pass
 
         self._setup_shortcuts()
         self.apply_theme()
@@ -447,6 +455,9 @@ class MainWindow(QMainWindow):
         page = (pages or {}).get("profile")
         if page is not None:
             page.adapt_to_width(self.width())
+        fpage = (pages or {}).get("feed")
+        if fpage is not None and hasattr(fpage, "adapt_to_width"):
+            fpage.adapt_to_width(self.width())
 
     def _adapt_hub_titles(self):
         if not hasattr(self, "hub_bar") or not hasattr(self, "header"):

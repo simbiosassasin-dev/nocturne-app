@@ -76,6 +76,9 @@ HUB = p("hub.json")                      # HUB быстрого запуска: 
 HUB_ICONS = p("hub_icons")               # свои картинки иконок HUB (копии)
 WEB_PROFILE = p("web_profile")           # постоянный профиль QWebEngine (куки/сессии)
 WEB_CACHE = p("web_cache")
+FEED = p("feed.json")                    # истории (24ч), посты ленты круга, реакции/комментарии
+FEED_MEDIA = p("feed_media")             # свои медиафайлы историй и постов ленты
+FEED_CACHE = p("feed_cache")             # входящие медиа от друзей (жёсткий лимит 500 МБ, LRU)
 
 # Совместимость со старой схемой /tmp/omusic-*
 LEGACY_OMUSIC = os.path.join(os.path.expanduser("~"), ".local", "share", "omusic")

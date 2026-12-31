@@ -31,6 +31,11 @@ def friend(fid):
     for f in FRIENDS:
         if f["id"] == fid:
             return f
+    extra = store.friend_by_id(fid)
+    if extra:
+        return {"id": fid, "name": extra.get("name") or fid,
+                "state": extra.get("state") or "online",
+                "note": extra.get("note") or "Друг круга"}
     return {"id": fid, "name": str(fid), "note": ""}
 
 
@@ -54,6 +59,9 @@ def friend_note(fid, profile=None):
     """Подпись контакта: у «me» — «Личные заметки», у других — статус."""
     if fid == "me":
         return MY_CONTACT_NOTE
+    extra = store.friend_by_id(fid, profile)
+    if extra and fid != "guide":
+        return str(extra.get("note") or ("В круге" if extra.get("confirmed") else "Не подтверждён"))
     return str(friend(fid).get("note") or "")
 
 
