@@ -397,6 +397,7 @@ DEFAULT_PREFS = {
     "volume": 100,
     "sidebarBg": "hollow",               # hollow | custom | off
     "sidebarBgPath": "",                 # путь своей картинки фона сайдбара
+    "adblock": True,                     # AdBlock в мини-браузере сервисов
 }
 
 
@@ -463,6 +464,24 @@ def load_profile():
 
 def save_profile(data):
     save_json(paths.PROFILE, data)
+
+
+def profile_display_name(profile=None):
+    """Имя и Фамилия из профиля; если не заданы — ник; иначе «Мой профиль».
+
+    Общий хелпер (Этап 7): карточка «Друзья» на десктопе и Flet-версия
+    показывают одно и то же имя вместо заглушки «Избранное / Я»."""
+    pr = profile if isinstance(profile, dict) else load_profile()
+    first = str(pr.get("first_name") or "").strip()
+    last = str(pr.get("last_name") or "").strip()
+    full = (first + " " + last).strip()
+    if full:
+        return full
+    nick = str(pr.get("nick") or "").strip()
+    # legacy-заглушки старой карточки больше не показываем
+    if nick in ("Избранное", "Избранное / Я"):
+        return "Мой профиль"
+    return nick or "Мой профиль"
 
 
 # --- Этап 6: личная музыка профиля ---

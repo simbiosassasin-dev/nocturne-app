@@ -8,7 +8,9 @@ def qss(theme_id):
 QWidget {{
     background: {t['ink']};
     color: {t['bone']};
-    font-family: 'JetBrains Mono', 'Fira Code', 'Segoe UI', sans-serif;
+    font-family: 'JetBrains Mono', 'Fira Code', 'Segoe UI', 'Twemoji',
+                 'Noto Color Emoji', 'Segoe UI Emoji', 'Apple Color Emoji',
+                 sans-serif;
     font-size: 13px;
     selection-background-color: {t['blood']};
     selection-color: {t['bone']};
@@ -46,6 +48,12 @@ QToolButton#serviceAdd {{
     border-radius: 6px; font-size: 16px; font-weight: 700; padding: 0px;
 }}
 QToolButton#serviceAdd:hover {{ border-color: {t['gold']}; background: {t['glow']}; }}
+QToolButton#serviceAdblock {{
+    background: {t['panel2']}; color: {t['ash']}; border: 1px solid {t['glow']};
+    border-radius: 6px; font-size: 13px; padding: 0px;
+    font-family: 'Twemoji', 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif;
+}}
+QToolButton#serviceAdblock:checked {{ border-color: {t['gold']}; background: {t['glow']}; color: {t['gold']}; }}
 QFrame#servicesPanel {{
     background: {t['panel']}; border-top: 1px solid {t['glow']};
 }}
@@ -92,6 +100,14 @@ QPushButton#play {{ background: {t['blood']}; border: 1px solid {t['gold']}; col
 QPushButton#icon {{
     background: transparent; border: 1px solid {t['glow']}; border-radius: 8px;
     padding: 6px 10px; min-width: 32px;
+}}
+QPushButton#adblockBtn {{
+    background: transparent; border: 1px solid {t['glow']}; border-radius: 8px;
+    padding: 2px; font-size: 15px; color: {t['ash']};
+    font-family: 'Twemoji', 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif;
+}}
+QPushButton#adblockBtn:checked {{
+    background: {t['glow']}; border-color: {t['gold']}; color: {t['gold']};
 }}
 QPushButton#playerIcon {{
     background: transparent; border: 1px solid {t['glow']}; border-radius: 8px;
@@ -143,6 +159,16 @@ QLineEdit#nickEdit {{
     font-size: 22px; font-weight: 700; color: {t['bone']};
 }}
 QLineEdit#nickEdit:focus {{ border-bottom: 1px solid {t['gold']}; padding-bottom: 2px; }}
+QLabel#profileName {{
+    background: transparent; border: none; padding: 0;
+    font-size: 22px; font-weight: 700; color: {t['bone']};
+}}
+QLineEdit#nickEditSmall {{
+    background: transparent; border: none;
+    border-bottom: 1px solid {t['glow']};
+    padding: 2px 0; font-size: 12px; color: {t['ash']};
+}}
+QLineEdit#nickEditSmall:focus {{ color: {t['bone']}; border-bottom-color: {t['gold']}; }}
 QLineEdit#aboutEdit {{ background: transparent; border: none; padding: 0; color: {t['ash']}; font-size: 12px; }}
 QLineEdit#aboutEdit:focus {{ color: {t['bone']}; }}
 QComboBox {{

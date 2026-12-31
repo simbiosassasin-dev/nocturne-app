@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import paths, store
+from desktop import adblock
 from desktop import services as svc
 from desktop import views as v
 
@@ -353,6 +354,17 @@ class ServiceBrowser(QFrame):
             top.addWidget(b)
         self.title_lbl = v.label("Сервисы · Nocturne", "title")
         top.addWidget(self.title_lbl, 1)
+        # Встроенный AdBlock (Этап 7): щит-переключатель в шапке браузера
+        self.btn_adblock = QPushButton("🛡")
+        self.btn_adblock.setObjectName("adblockBtn")
+        self.btn_adblock.setCheckable(True)
+        self.btn_adblock.setChecked(bool(getattr(manager, "adblock_enabled", True)))
+        self.btn_adblock.setFixedSize(32, 28)
+        self.btn_adblock.setCursor(Qt.PointingHandCursor)
+        self.btn_adblock.clicked.connect(
+            lambda _=False: self.manager.set_adblock(not self.manager.adblock_enabled))
+        top.addWidget(self.btn_adblock)
+        self.manager._style_adblock_tooltip(self.btn_adblock)
         # масштаб страницы: − / процент / + (сброс по клику на процент)
         self.btn_zoom_out = QPushButton("−")
         self.btn_zoom_out.setObjectName("icon")
@@ -530,6 +542,11 @@ class ServiceManager:
         self._browser = None
         self._profile = None
         self._manage_dialog = None
+        # Встроенный AdBlock (по умолчанию включён, состояние в prefs.json)
+        self.adblock_enabled = bool(store.load_prefs().get("adblock", True))
+        self._adblock_interceptor = None
+        self._adblock_script = None
+        self.btn_adblock_side = None
         self._load_cookies_from_disk()
         self._net = QNetworkAccessManager(main_window)
         self._panel = None
@@ -707,6 +724,8 @@ class ServiceManager:
         settings.setAttribute(QWebEngineSettings.JavascriptEnabled, True)
         settings.setAttribute(QWebEngineSettings.LocalStorageEnabled, True)
         self._profile = profile
+        # AdBlock навешивается на профиль до создания первой страницы
+        self._apply_adblock_to_profile()
 
         cs = profile.cookieStore()
         cs.cookieAdded.connect(self._cookie_added)
@@ -720,6 +739,7 @@ class ServiceManager:
 
         self._browser = ServiceBrowser(profile, self, self.mw)
         self._browser.page_activity.connect(self._refresh_states)
+        self._sync_adblock_buttons()
         # крайняя правая колонка главного сплиттера, по умолчанию скрыта
         self.mw.right_splitter.addWidget(self._browser)
         self._browser.hide()
@@ -760,6 +780,68 @@ class ServiceManager:
         self.cookies.pop(key, None)
         self._refresh_states()
 
+    # --- Встроенный AdBlock ---
+
+    def _style_adblock_tooltip(self, btn):
+        state = "включена" if self.adblock_enabled else "выключена"
+        btn.setToolTip(f"Блокировка рекламы (AdBlock): {state}\n"
+                       "Клик — переключить")
+
+    def _sync_adblock_buttons(self):
+        for btn in (getattr(self, "btn_adblock_side", None),
+                    getattr(getattr(self, "_browser", None),
+                            "btn_adblock", None)):
+            if btn is None:
+                continue
+            btn.blockSignals(True)
+            btn.setChecked(self.adblock_enabled)
+            btn.blockSignals(False)
+            self._style_adblock_tooltip(btn)
+
+    def _apply_adblock_to_profile(self):
+        """Применить текущий режим AdBlock к профилю QWebEngine и вкладкам."""
+        profile = self._profile
+        if profile is None:
+            return
+        scripts = profile.scripts()
+        if self.adblock_enabled:
+            if self._adblock_interceptor is None:
+                interceptor = adblock.adblock_interceptor_class()()
+                interceptor.setParent(self.mw)   # живёт вместе с окном
+                self._adblock_interceptor = interceptor
+            profile.setUrlRequestInterceptor(self._adblock_interceptor)
+            if self._adblock_script is None:
+                self._adblock_script = adblock.build_adblock_script()
+            if not scripts.contains(self._adblock_script):
+                scripts.insert(self._adblock_script)
+            # сразу применяем косметику к уже открытым страницам
+            views = list(self._browser.views.values()) if self._browser else []
+            for view in views:
+                try:
+                    view.page().runJavaScript(adblock.ADBLOCK_JS)
+                except Exception:
+                    pass
+        else:
+            profile.setUrlRequestInterceptor(None)
+            if self._adblock_script is not None:
+                try:
+                    scripts.remove(self._adblock_script)
+                except Exception:
+                    pass
+            views = list(self._browser.views.values()) if self._browser else []
+            for view in views:
+                try:
+                    view.page().runJavaScript(adblock.ADBLOCK_CLEANUP_JS)
+                except Exception:
+                    pass
+
+    def set_adblock(self, on):
+        """Включить/выключить AdBlock (кнопка 🛡). Сохраняется в настройках."""
+        self.adblock_enabled = bool(on)
+        store.save_prefs({"adblock": self.adblock_enabled})
+        self._apply_adblock_to_profile()
+        self._sync_adblock_buttons()
+
     def open_service(self, sid):
         it = self.by_id(sid)
         if not it:
@@ -795,6 +877,19 @@ class ServiceManager:
         head.addStretch(1)
         self._net_lbl = v.label("● сеть", "muted")
         head.addWidget(self._net_lbl)
+        # Кнопка-переключатель AdBlock 🛡 в шапке панели сервисов
+        shield = QToolButton()
+        shield.setObjectName("serviceAdblock")
+        shield.setText("🛡")
+        shield.setCheckable(True)
+        shield.setFixedSize(24, 24)
+        shield.setCursor(Qt.PointingHandCursor)
+        shield.clicked.connect(
+            lambda _=False: self.set_adblock(not self.adblock_enabled))
+        self.btn_adblock_side = shield
+        self._style_adblock_tooltip(shield)
+        shield.setChecked(self.adblock_enabled)
+        head.addWidget(shield)
         add = QToolButton()
         add.setObjectName("serviceAdd")
         add.setText("+")
@@ -828,12 +923,19 @@ class ServiceManager:
     def refresh(self, items, online, state_fn):
         if not self._panel:
             return
+        try:
+            self._net_lbl.setText("● сеть" if online else "○ нет сети")
+            self._net_lbl.setObjectName(
+                "serviceOnline" if online else "serviceOffline")
+            self._net_lbl.style().unpolish(self._net_lbl)
+            self._net_lbl.style().polish(self._net_lbl)
+        except RuntimeError:
+            return                      # панель уже разрушается при выходе
         if set(self._buttons.keys()) != {it["id"] for it in items}:
-            self._rebuild_buttons()
-        self._net_lbl.setText("● сеть" if online else "○ нет сети")
-        self._net_lbl.setObjectName("serviceOnline" if online else "serviceOffline")
-        self._net_lbl.style().unpolish(self._net_lbl)
-        self._net_lbl.style().polish(self._net_lbl)
+            try:
+                self._rebuild_buttons()
+            except RuntimeError:
+                return
         for it in items:
             b = self._buttons.get(it["id"])
             if not b:

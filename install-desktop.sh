@@ -10,13 +10,21 @@ mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" \
          "$HOME/.local/share/nocturne"
 
 echo "== Nocturne: установка на ПК =="
+if ! command -v mpv >/dev/null 2>&1; then
+  echo "!! Внимание: mpv не найден в PATH — для воспроизведения музыки"
+  echo "   установите mpv (например: sudo apt install mpv / sudo dnf install mpv / sudo pacman -S mpv)."
+fi
 if [ ! -x "$VENV/bin/python" ]; then
   echo "-> Создаю venv: $VENV"
   python3 -m venv "$VENV"
 fi
-if ! "$VENV/bin/python" -c "import PySide6" >/dev/null 2>&1; then
+if [ -f "$HERE/requirements.txt" ]; then
+  echo "-> Ставлю зависимости из requirements.txt в venv..."
+  "$VENV/bin/python" -m pip install --upgrade pip
+  "$VENV/bin/python" -m pip install -r "$HERE/requirements.txt"
+elif ! "$VENV/bin/python" -c "import PySide6" >/dev/null 2>&1; then
   echo "-> Ставлю PySide6 в venv..."
-  "$VENV/bin/pip" install --upgrade pip PySide6
+  "$VENV/bin/python" -m pip install --upgrade pip PySide6
 fi
 
 ln -sf "$HERE/bin/nocturne" "$HOME/.local/bin/nocturne"

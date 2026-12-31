@@ -103,7 +103,9 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Nocturne")
         self.setWindowIcon(app_icon())
         self.resize(1240, 800)
-        self.setMinimumSize(900, 620)
+        # Этап 7: допускаем узкие окна (< 1000 px) — правая колонка
+        # в этом режиме перетекает в ленту профиля
+        self.setMinimumSize(840, 600)
         self.bridge = Bridge()
         self.signals = v.ViewSignals()
         self.manager = sync_mod.SyncManager(on_update=lambda: self.bridge.data_changed.emit())
@@ -430,11 +432,21 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
         self._adapt_hub_titles()
+        self._adapt_breakpoints()
 
     def showEvent(self, ev):
         super().showEvent(ev)
         # ширины виджетов известны только после первой раскладки
         QTimer.singleShot(0, self._adapt_hub_titles)
+        QTimer.singleShot(0, self._adapt_breakpoints)
+
+    def _adapt_breakpoints(self):
+        """Брейкпоинты Этапа 7 (core.layout): ширина окна → режим раскладки
+        правой колонки профиля (три колонки / компактная / в ленте)."""
+        pages = getattr(self, "pages", None)
+        page = (pages or {}).get("profile")
+        if page is not None:
+            page.adapt_to_width(self.width())
 
     def _adapt_hub_titles(self):
         if not hasattr(self, "hub_bar") or not hasattr(self, "header"):

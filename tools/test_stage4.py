@@ -25,7 +25,7 @@ from core import hub, store                             # noqa: E402
 from desktop.app import MainWindow                      # noqa: E402
 from desktop.avatar_ui import Avatar                    # noqa: E402
 from desktop.profile_ui import FriendRow                # noqa: E402
-from desktop.sticker_ui import (EmojiPicker, StickerButton,  # noqa: E402
+from desktop.sticker_ui import (EmojiCellButton, EmojiPicker,  # noqa: E402
                                 StickerPicker)
 
 OUT = "/tmp/opencode"
@@ -166,19 +166,22 @@ def main():
               ("Эмоции", "Жесты", "Музыка и игры", "Символы")])
         check("Эмоции" in heads and "Жесты" in heads,
               "эмодзи разбиты по категориям")
-        btns = page.popover.grid.host.findChildren(StickerButton)
+        btns = page.popover.grid.host.findChildren(EmojiCellButton)
         emoji_btns = [b for b in btns if b.pack == "emoji"]
         check(len(emoji_btns) >= 40, f"кнопок эмодзи достаточно ({len(emoji_btns)})")
         shot("stage4_popover_emoji.png", 150, s14_emoji_click)
 
     def s14_emoji_click():
         page = w.pages["chat"]
-        btns = [b for b in page.popover.grid.host.findChildren(StickerButton)
+        btns = [b for b in page.popover.grid.host.findChildren(EmojiCellButton)
                 if b.pack == "emoji"]
         before = page.input_bar.input.text()
-        QTest.mouseClick(btns[0], Qt.LeftButton)
+        if btns:
+            QTest.mouseClick(btns[0], Qt.LeftButton)
+        QApplication.processEvents()
         after = page.input_bar.input.text()
-        check(len(after) > len(before), "эмодзи вставлено в строку ввода чата")
+        check(bool(btns) and len(after) > len(before),
+              "эмодзи вставлено в строку ввода чата")
         check(page.popover.isVisible(), "поповер остался открытым после эмодзи")
         QTimer.singleShot(200, s15_outside_click)
 

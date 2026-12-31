@@ -34,6 +34,37 @@ def friend(fid):
     return {"id": fid, "name": str(fid), "note": ""}
 
 
+# --- Этап 7: отображаемые имена вместо заглушки «Избранное / Я» ---
+
+MY_CONTACT_NOTE = "Личные заметки"      # подпись карточки «я сам»
+MY_CHAT_TITLE = "Избранное"             # только в шапке диалога с собой
+
+
+def friend_display(fid, profile=None):
+    """Имя контакта в колонке «Друзья» и списке диалогов.
+
+    У «me» вместо «Избранное / Я» — Имя и Фамилия из profile.json
+    (если не заданы — ник, иначе «Мой профиль»)."""
+    if fid == "me":
+        return store.profile_display_name(profile)
+    return str(friend(fid).get("name") or fid)
+
+
+def friend_note(fid, profile=None):
+    """Подпись контакта: у «me» — «Личные заметки», у других — статус."""
+    if fid == "me":
+        return MY_CONTACT_NOTE
+    return str(friend(fid).get("note") or "")
+
+
+def chat_title(fid):
+    """Заголовок шапки открытого диалога: с самим собой — «Избранное»
+    (единственное место, где заглушка остаётся)."""
+    if fid == "me":
+        return MY_CHAT_TITLE
+    return str(friend(fid).get("name") or fid)
+
+
 def my_avatar():
     """(спека, рамка) аватара пользователя из profile.json."""
     pr = store.load_profile()

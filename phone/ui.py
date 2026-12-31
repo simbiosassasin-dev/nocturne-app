@@ -14,12 +14,19 @@ import time
 
 import flet as ft
 
-from core import paths, player, search as search_mod, store, sync as sync_mod, themes
+from core import (layout as layout_mod, paths, player, search as search_mod,
+                  store, sync as sync_mod, themes)
 
 try:
     from audio import FletAudioBackend
 except ImportError:
     from phone.audio import FletAudioBackend
+
+# Карточки профиля (Имя/Фамилия, музыка, группы) — общие хелперы core/store
+try:
+    import profile_cards
+except ImportError:
+    from phone import profile_cards
 
 
 TABS = [
@@ -32,12 +39,26 @@ TABS = [
     ("sync", "Синхронизация", "⇄"),
 ]
 
+# Иконки нижней навигации (Этап 7, мобильный режим < 700 px)
+TAB_ICONS = {
+    "player": ft.Icons.MUSIC_NOTE,
+    "search": ft.Icons.SEARCH,
+    "history": ft.Icons.HISTORY,
+    "prefs": ft.Icons.TUNE,
+    "playlists": ft.Icons.LIBRARY_MUSIC,
+    "profile": ft.Icons.PERSON,
+    "sync": ft.Icons.SYNC,
+}
+
 PROFILE_SECTIONS = [
     ("profile", "Профиль", "☥"),
     ("playlists", "Плейлисты", "≡"),
     ("analysis", "Анализ", "◈"),
     ("music", "Моя музыка", "♫"),
 ]
+
+# Ширина правой колонки «Друзья · Музыка · Группы» в планшетном режиме (Этап 7)
+PROFILE_SIDE_WIDTH = 300
 
 THEME_META = {
     "gothic": ("Готика", "♱", "Тёмный бордовый, золото, классический Nocturne."),
@@ -192,6 +213,24 @@ class NocturneApp:
             self.profile_section = "profile"
         self.selected_playlist = str(raw_prefs.get("selectedPlaylist") or "")
 
+        # --- Этап 7: адаптивная раскладка Flet (mobile < 700 / tablet ≥ 700) ---
+        self.layout_mode = layout_mod.flet_mode(getattr(page, "width", 0) or 0)
+        self._expanded_card = None      # раскрытие карточки в мобильной ленте
+        self.group_form_open = False    # форма создания группы
+        self.group_view = None          # открытая группа (блог) или None
+        self.group_name_draft = ""
+        self.group_desc_draft = ""
+        self.post_draft = ""            # текст записи в композере блога
+        self._post_image = None         # прикреплённая картинка записи
+        self._post_track = None         # прикреплённый трек записи
+        self.track_picker_open = False  # выбор трека из «Моей музыки»
+        self._editing_post = None       # правится запись блога (✎) или None
+        self._file_picker = None
+        # Имя/Фамилия профиля (сохраняются через profile_cards.save_name)
+        _prof = store.load_profile()
+        self.first_name = str(_prof.get("first_name") or "")
+        self.last_name = str(_prof.get("last_name") or "")
+
         self.query = ""
         self.last_query = ""
         results = store.load_json(paths.RESULTS, [])
@@ -304,8 +343,12 @@ class NocturneApp:
             padding=ft.Padding(12, 6, 12, 14),
         )
 
+        # Этап 7: мини-плеер (над нижней панелью) и нижняя навигация
+        self.mini_player = ft.Container(visible=False)
+        self.nav_bar = self._build_nav_bar()
         self.root = ft.SafeArea(
-            content=ft.Column([self.header, self.tabs_box, self.body_box],
+            content=ft.Column([self.header, self.tabs_box, self.body_box,
+                               self.mini_player, self.nav_bar],
                               expand=True, spacing=0),
             expand=True,
             avoid_intrusions_top=True,
@@ -315,6 +358,8 @@ class NocturneApp:
             maintain_bottom_view_padding=False,
         )
         page.add(self.root)
+        self._wire_resize()               # page.width / on_resize (Этап 7)
+        self._apply_layout()
 
         self._start_sync_client()
         self.redraw()
@@ -353,6 +398,118 @@ class NocturneApp:
             store.save_prefs(vals)
         except Exception:
             pass
+
+    # --- Этап 7: адаптивная раскладка (page.width / on_resize) ---
+
+    def _wire_resize(self):
+        """Подписка на изменение ширины окна: flet 1.x — on_resize,
+        свежие версии — on_resized (см. core.layout)."""
+        for name in ("on_resized", "on_resize"):
+            if hasattr(self.page, name):
+                try:
+                    setattr(self.page, name, self._on_resize)
+                    return
+                except Exception:
+                    continue
+
+    def _on_resize(self, e=None):
+        """Брейкпоинты Flet: < 700 px — мобильный (нижняя навигация,
+        карточки в ленту профиля), ≥ 700 px — планшет (2 колонки)."""
+        width = getattr(e, "width", None)
+        if width is None:
+            width = getattr(self.page, "width", 0)
+        mode = layout_mod.flet_mode(width)
+        changed = mode != self.layout_mode
+        self.layout_mode = mode
+        if changed:
+            self._apply_layout()
+        self.request_redraw(force=True)
+
+    def _apply_layout(self):
+        """Переключение между мобильной и планшетной раскладкой:
+        мобильная — верхние вкладки скрыты, закреплены мини-плеер
+        и нижняя навигация (NavigationBar) над SafeArea."""
+        mobile = self.layout_mode == "mobile"
+        self.tabs_box.visible = not mobile
+        self.nav_bar.visible = mobile
+        self.mini_player.visible = mobile
+        self._sync_nav_index()
+
+    def _sync_nav_index(self):
+        try:
+            keys = [t[0] for t in TABS]
+            self.nav_bar.selected_index = keys.index(self._active_tab())
+        except Exception:
+            pass
+
+    def _build_nav_bar(self):
+        """Нижняя навигация (мобильный режим < 700 px, Этап 7)."""
+        t = self._colors()
+        destinations = [
+            ft.NavigationBarDestination(icon=TAB_ICONS.get(tid, ft.Icons.CIRCLE),
+                                        label=lbl)
+            for tid, lbl, _mark in TABS
+        ]
+        return ft.NavigationBar(
+            destinations=destinations,
+            selected_index=0,
+            on_change=self._on_nav_change,
+            bgcolor=t["panel"],
+            elevation=6,
+        )
+
+    def _on_nav_change(self, e):
+        idx = getattr(e, "selected_index", None)
+        if idx is None:
+            idx = getattr(getattr(e, "control", None), "selected_index", None)
+        if idx is None:
+            return
+        try:
+            tab = TABS[int(idx)][0]
+        except Exception:
+            return
+        if tab != self._active_tab():
+            self.switch_tab(tab)
+
+    def _mini_row(self, st):
+        """Контент мини-плеера: закреплён над нижней панелью (мобильный)."""
+        t = self._colors()
+        state = st.get("state") or "stopped"
+        playing = state == "playing"
+        has_track = bool(st.get("title"))
+        title = str(st.get("title") or "Ничего не играет")
+        sub = str(st.get("artist") or "Nocturne") if has_track \
+            else "выбери трек во вкладке «Поиск»"
+        cover = ft.Container(
+            content=ft.Text(self.profile_rune if has_track else "☾", size=15,
+                            color=t["gold"], text_align=ft.TextAlign.CENTER),
+            width=36, height=36,
+            alignment=ft.Alignment(0, 0),
+            border_radius=10,
+            border=ft.Border.all(1, hexrgba(t["gold"], 0.35)),
+            bgcolor=hexrgba(t["blood"], 0.22),
+        )
+        play = self._icon_btn(
+            ft.Icons.PAUSE if playing else ft.Icons.PLAY_ARROW,
+            self._on_toggle, tone="primary", size=40, icon_size=18, radius=12)
+        nxt = self._icon_btn(ft.Icons.SKIP_NEXT, self._on_next,
+                             size=40, icon_size=18, radius=12)
+        row = ft.Row([
+            cover,
+            ft.Column([
+                ft.Text(title, size=12, weight=ft.FontWeight.W_600,
+                        color=t["bone"], max_lines=1,
+                        overflow=ft.TextOverflow.ELLIPSIS, expand=True),
+                self._muted(sub, size=10, max_lines=1),
+            ], spacing=1, expand=True),
+            play, nxt,
+        ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        return ft.Container(
+            content=row,
+            padding=ft.Padding(12, 8, 12, 8),
+            bgcolor=t["panel"],
+            border=ft.Border.all(1, hexrgba(t["gold"], 0.22)),
+        )
 
     # --- безопасная перерисовка ---
 
@@ -435,6 +592,18 @@ class NocturneApp:
             pass
         try:
             self.header.update()
+        except Exception:
+            pass
+        # Этап 7: мини-плеер и индекс нижней навигации
+        self._sync_nav_index()
+        try:
+            self.nav_bar.update()
+        except Exception:
+            pass
+        try:
+            self.mini_player.content = self._mini_row(st)
+            self.mini_player.visible = self.layout_mode == "mobile"
+            self.mini_player.update()
         except Exception:
             pass
 
@@ -1345,10 +1514,24 @@ class NocturneApp:
     # --- вкладка Профиль / Плейлисты / Анализ / Моя музыка ---
 
     def _profile_display_name(self):
+        # Этап 7: Имя/Фамилия из profile.json → имя из настроек → «Мой профиль»
+        name = profile_cards.display_name()
+        if name and name != "Мой профиль":
+            return name
         return (self.profile_name or "").strip() or "Мой профиль"
 
     def _profile_display_bio(self):
         return (self.profile_bio or "").strip() or "Добавь описание профиля"
+
+    def _profile_section_controls(self, st, q):
+        """Содержимое выбранной секции профиля (кроме карточек колонки)."""
+        if self.profile_section == "playlists":
+            return self._profile_playlists(st)
+        if self.profile_section == "analysis":
+            return self._profile_analysis()
+        if self.profile_section == "music":
+            return self._profile_music(st)
+        return self._profile_main(st, q)
 
     def _tab_profile(self, st, q):
         t = self._colors()
@@ -1370,16 +1553,196 @@ class NocturneApp:
                 bgcolor=hexrgba(t["blood"], 0.24) if on else hexrgba(t["panel"], 0.72),
                 on_click=lambda e, key=sid: self._select_profile_section(key),
             ))
-        out = [ft.Row(sub_buttons, spacing=6, scroll=ft.ScrollMode.AUTO)]
-        if self.profile_section == "profile":
-            out.extend(self._profile_main(st, q))
-        elif self.profile_section == "playlists":
-            out.extend(self._profile_playlists(st))
-        elif self.profile_section == "analysis":
-            out.extend(self._profile_analysis())
-        else:
-            out.extend(self._profile_music(st))
+        nav = ft.Row(sub_buttons, spacing=6, scroll=ft.ScrollMode.AUTO)
+
+        # --- Этап 7: адаптивная сетка профиля (core.layout) ---
+        # ≥ 700 px — две колонки: контент слева, «Друзья · Музыка · Группы»
+        # справа (PROFILE_SIDE_WIDTH); открытый блог/форма группы живут
+        # в основной (левой) колонке. < 700 px — карточки вертикальным
+        # стеком в ленте профиля с компактным превью и кнопкой раскрытия.
+        overlays = self._profile_overlays()
+        if self.layout_mode == "tablet":
+            left = ft.Column([nav] + self._profile_section_controls(st, q)
+                             + overlays, spacing=10, expand=True)
+            side = ft.Column(self._profile_cards(), spacing=10,
+                             width=PROFILE_SIDE_WIDTH)
+            return [ft.Row([left, side], spacing=12,
+                           vertical_alignment=ft.CrossAxisAlignment.START)]
+        out = [nav]
+        out.extend(self._profile_cards())       # «Друзья · Музыка · Группы»
+        out.extend(overlays)                    # форма/блог — в ленте
+        out.extend(self._profile_section_controls(st, q))
         return out
+
+    # --- карточки «Друзья · Музыка · Группы» (Этап 6/7) ---
+
+    def _profile_cards(self):
+        """Три карточки колонки: «Друзья · Музыка · Группы»."""
+        return [self._card_friends(), self._card_music(), self._card_groups()]
+
+    def _card_head(self, icon, title, count=None, actions=None):
+        t = self._colors()
+        row = [
+            ft.Icon(icon, size=16, color=t["gold"]),
+            ft.Text(title, size=13, weight=ft.FontWeight.W_700, color=t["bone"],
+                    expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+        ]
+        if count is not None:
+            row.append(ft.Text(str(count), size=11, color=t["ash"], no_wrap=True))
+        for a in (actions or []):
+            row.append(a)
+        return ft.Row(row, spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+    def _card_open(self, key):
+        """Мобильное превью карточки раскрыто кнопкой (Этап 7)."""
+        return self.layout_mode == "mobile" and self._expanded_card == key
+
+    def _expand_btn(self, key, total, all_label):
+        t = self._colors()
+        open_ = self._expanded_card == key
+        icon = ft.Icons.EXPAND_LESS if open_ else ft.Icons.EXPAND_MORE
+        label = "свернуть" if open_ else f"{all_label} ({total})"
+        return ft.TextButton(
+            content=ft.Row([
+                ft.Icon(icon, size=15, color=t["gold"]),
+                ft.Text(label, size=11, color=t["gold"], max_lines=1),
+            ], spacing=3, tight=True, alignment=ft.MainAxisAlignment.CENTER),
+            on_click=lambda e, k=key: self._toggle_card(k),
+        )
+
+    def _toggle_card(self, key):
+        self._expanded_card = None if self._expanded_card == key else str(key)
+        self.redraw()
+
+    def _contact_avatar(self, fid):
+        """Локальный аватар-руна вместо Qt-аватаров десктопа."""
+        t = self._colors()
+        glyph = "☥" if fid == "me" else "☠"
+        return ft.Container(
+            content=ft.Text(glyph, size=13, color=t["gold"],
+                            text_align=ft.TextAlign.CENTER),
+            width=28, height=28,
+            alignment=ft.Alignment(0, 0),
+            border_radius=9,
+            bgcolor=hexrgba(t["blood"], 0.26),
+            border=ft.Border.all(1, hexrgba(t["gold"], 0.35)),
+        )
+
+    def _card_friends(self):
+        """Карточка «Друзья»: у «me» — Имя/Фамилия из profile.json (Этап 7)."""
+        t = self._colors()
+        items = profile_cards.contacts()
+        shown = items if self._card_open("friends") else items[:1]
+        rows = []
+        for fid, name, note in shown:
+            rows.append(ft.Row([
+                self._contact_avatar(fid),
+                ft.Column([
+                    ft.Text(name, size=12, weight=ft.FontWeight.W_600,
+                            color=t["bone"], max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Text(note, size=10, color=t["ash"], max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS),
+                ], spacing=1, expand=True),
+            ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+        body = ft.Column(rows, spacing=7) if rows else \
+            self._inline_empty("☎", "Контактов пока нет")
+        actions = []
+        if len(items) > 1:
+            actions.append(self._expand_btn("friends", len(items), "все друзья"))
+        return self._card(ft.Column([
+            self._card_head(ft.Icons.PERSON_ADD, "Друзья", len(items), actions),
+            body,
+        ], spacing=9), pad=13)
+
+    def _card_music(self):
+        """Карточка «Моя музыка»: добавление аудио и запуск (Этап 6/7)."""
+        t = self._colors()
+        all_tracks = profile_cards.music_tracks()
+        tracks = profile_cards.music_preview(
+            limit=None if self._card_open("music") else 3)
+        rows = []
+        for i, tr in enumerate(tracks):
+            alive = tr["alive"]
+            rows.append(ft.Row([
+                ft.Icon(ft.Icons.MUSIC_NOTE if alive else ft.Icons.WARNING,
+                        size=15, color=t["gold"] if alive else t["ash"]),
+                ft.Column([
+                    ft.Text(tr["title"], size=12, weight=ft.FontWeight.W_600,
+                            color=t["bone"] if alive else t["ash"], max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Text(tr["artist"] or "—", size=10, color=t["ash"],
+                            max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                ], spacing=1, expand=True),
+                ft.IconButton(ft.Icons.PLAY_ARROW, icon_size=17,
+                              icon_color=t["gold"], tooltip="Слушать",
+                              on_click=lambda e, arr=all_tracks, idx=i:
+                                  self._start_play(arr, idx, go_player=False)),
+            ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+        body = ft.Column(rows, spacing=7) if rows else \
+            self._inline_empty("♫", "Добавь аудио в коллекцию")
+        actions = [ft.IconButton(ft.Icons.ADD, icon_size=18,
+                                 icon_color=t["gold"], tooltip="Добавить аудио",
+                                 on_click=self._pick_music_files)]
+        if len(all_tracks) > 3:
+            actions.append(self._expand_btn("music", len(all_tracks), "вся музыка"))
+        return self._card(ft.Column([
+            self._card_head(ft.Icons.LIBRARY_MUSIC, "Моя музыка",
+                            len(all_tracks), actions),
+            body,
+        ], spacing=9), pad=13)
+
+    def _card_groups(self):
+        """Карточка «Группы»: создание и посты/блог (Этап 6/7)."""
+        t = self._colors()
+        gs = profile_cards.groups_preview()
+        shown = gs if self._card_open("groups") else gs[:2]
+        rows = []
+        for g in shown:
+            desc = g["desc"] or f"записей: {g['post_count']}"
+            rows.append(ft.TextButton(
+                content=ft.Row([
+                    ft.Icon(ft.Icons.GROUP, size=16, color=t["gold"]),
+                    ft.Column([
+                        ft.Text(g["name"], size=12, weight=ft.FontWeight.W_600,
+                                color=t["bone"], max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS),
+                        ft.Text(desc, size=10, color=t["ash"], max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS),
+                    ], spacing=1, expand=True),
+                    ft.Icon(ft.Icons.CHEVRON_RIGHT, size=16, color=t["ash"]),
+                ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                on_click=lambda e, gid=g["id"]: self._open_group_view(gid),
+            ))
+        body = ft.Column(rows, spacing=4) if rows else \
+            self._inline_empty("⚔", "Создай первую группу — личный блог")
+        actions = [ft.IconButton(ft.Icons.ADD, icon_size=18,
+                                 icon_color=t["gold"], tooltip="Создать группу",
+                                 on_click=lambda e: self._toggle_group_form())]
+        if len(gs) > 2:
+            actions.append(self._expand_btn("groups", len(gs), "все группы"))
+        return self._card(ft.Column([
+            self._card_head(ft.Icons.GROUP, "Группы", len(gs), actions),
+            body,
+        ], spacing=9), pad=13)
+
+    def _profile_overlays(self):
+        """Форма создания группы и открытый блог (в ленте/основной колонке)."""
+        out = []
+        if self.group_form_open:
+            out.append(self._group_form())
+        if self.group_view:
+            out.append(self._group_view_ui())
+        return out
+
+    def _inline_empty(self, glyph, text):
+        """Компактная пустая подсказка внутри карточки."""
+        t = self._colors()
+        return ft.Row([
+            ft.Text(glyph, size=14, color=t["gold"]),
+            ft.Text(text, size=11, color=t["ash"], max_lines=2,
+                    overflow=ft.TextOverflow.ELLIPSIS, expand=True),
+        ], spacing=7, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
     def _profile_main(self, st, q):
         t = self._colors()
@@ -1417,6 +1780,29 @@ class NocturneApp:
             ], spacing=8),
         ], spacing=12), pad=16, gradient=True, border_color=hexrgba(t["gold"], 0.22))
         out.append(hero)
+
+        # Имя и Фамилия (Этап 6/7): видны в карточке «Друзья» и в блоге
+        out.append(self._card(ft.Column([
+            self._section("Имя и Фамилия"),
+            self._muted("Так тебя видят в карточке «Друзья» и в записях групп.",
+                        size=11, max_lines=2),
+            ft.Row([
+                ft.Column([
+                    ft.Text("Имя", size=11, color=t["bone"], max_lines=1),
+                    self._input(value=self.first_name, placeholder="Имя",
+                                on_change=self._on_first_name_change,
+                                height=42, text_size=13),
+                ], spacing=4, expand=True),
+                ft.Column([
+                    ft.Text("Фамилия", size=11, color=t["bone"], max_lines=1),
+                    self._input(value=self.last_name, placeholder="Фамилия",
+                                on_change=self._on_last_name_change,
+                                height=42, text_size=13),
+                ], spacing=4, expand=True),
+            ], spacing=8),
+            self._btn("Сохранить имя", self._on_save_name, tone="primary",
+                      height=40, expand=True, text_size=12),
+        ], spacing=9), pad=14))
 
         rune_picker = []
         for r in PROFILE_RUNES:
@@ -1759,6 +2145,338 @@ class NocturneApp:
             for i, item in enumerate(library):
                 out.append(self._track_row(item, library, i, st, mode="library"))
         return out
+
+    # --- Этап 6/7: файлы, группы и блог Flet ---
+
+    def _get_file_picker(self):
+        """Единый FilePicker в overlay страницы: аудио для «Моей музыки»
+        и картинки для записей блога."""
+        if self._file_picker is None:
+            self._file_picker = ft.FilePicker()
+            try:
+                self.page.overlay.append(self._file_picker)
+                self.page.update()
+            except Exception:
+                pass
+        return self._file_picker
+
+    async def _pick_music_files(self, e=None):
+        try:
+            files = await self._get_file_picker().pick_files(
+                allow_multiple=True, file_type=ft.FilePickerFileType.AUDIO)
+        except Exception as exc:
+            self.toast("Выбор файлов недоступен: " + str(exc)[:80])
+            return
+        paths_ = [f.path for f in (files or []) if getattr(f, "path", None)]
+        if not paths_:
+            return
+        try:
+            added = profile_cards.add_music_files(paths_)
+        except Exception as exc:
+            self.toast("Не удалось добавить: " + str(exc)[:80])
+            return
+        self.toast(f"Добавлено треков: {len(added)}")
+        self.request_redraw(force=True)
+
+    async def _pick_post_image(self, e=None):
+        try:
+            files = await self._get_file_picker().pick_files(
+                allow_multiple=False, file_type=ft.FilePickerFileType.IMAGE)
+        except Exception as exc:
+            self.toast("Выбор картинки недоступен: " + str(exc)[:80])
+            return
+        paths_ = [f.path for f in (files or []) if getattr(f, "path", None)]
+        if not paths_:
+            return
+        self._post_image = str(paths_[0])
+        self.toast("Картинка прикреплена")
+        self.request_redraw(force=True)
+
+    def _toggle_group_form(self, e=None):
+        self.group_form_open = not self.group_form_open
+        if not self.group_form_open:
+            self.group_name_draft = ""
+            self.group_desc_draft = ""
+        self.redraw()
+
+    def _on_group_name_change(self, e):
+        self.group_name_draft = str(getattr(e.control, "value", "") or "")
+
+    def _on_group_desc_change(self, e):
+        self.group_desc_draft = str(getattr(e.control, "value", "") or "")
+
+    def _on_group_create(self, e):
+        name = (self.group_name_draft or "").strip()
+        if not name:
+            self.toast("Введи название группы")
+            return
+        try:
+            gid = profile_cards.create_group(name, self.group_desc_draft)
+        except Exception as exc:
+            self.toast("Ошибка создания: " + str(exc)[:80])
+            return
+        self.group_form_open = False
+        self.group_name_draft = ""
+        self.group_desc_draft = ""
+        self.group_view = str(gid)
+        self.toast("Группа создана")
+        self.redraw()
+
+    def _open_group_view(self, gid):
+        self.group_view = str(gid)
+        self.group_form_open = False
+        self.post_draft = ""
+        self._post_image = None
+        self._post_track = None
+        self._editing_post = None
+        self.track_picker_open = False
+        self.redraw()
+
+    def _close_group_view(self, e=None):
+        self.group_view = None
+        self.post_draft = ""
+        self._post_image = None
+        self._post_track = None
+        self._editing_post = None
+        self.track_picker_open = False
+        self.redraw()
+
+    def _group_form(self):
+        """Форма создания локальной группы (Этап 6/7)."""
+        t = self._colors()
+        return self._card(ft.Column([
+            self._section("Новая группа"),
+            self._input(value=self.group_name_draft, placeholder="Название группы",
+                        on_change=self._on_group_name_change,
+                        height=42, text_size=13),
+            self._input(value=self.group_desc_draft,
+                        placeholder="Описание (необязательно)",
+                        on_change=self._on_group_desc_change,
+                        height=42, text_size=13),
+            ft.Row([
+                self._btn("Создать", self._on_group_create, tone="primary",
+                          height=40, expand=True, text_size=12),
+                self._btn("Отмена", self._toggle_group_form, tone="plain",
+                          height=40, width=92, text_size=12),
+            ], spacing=8),
+        ], spacing=9), pad=13, border_color=hexrgba(t["gold"], 0.34))
+
+    def _group_view_ui(self):
+        """Блог группы: композер записи и список постов (Этап 6/7)."""
+        t = self._colors()
+        g = profile_cards.group(self.group_view)
+        if not g:
+            self.group_view = None
+            return ft.Container(height=0)
+        gid = str(g.get("id") or "")
+        desc = str(g.get("desc") or "").strip() or "личный блог"
+        children = [
+            ft.Row([
+                self._btn("←", self._close_group_view, tone="plain",
+                          width=46, height=36, text_size=15),
+                ft.Column([
+                    ft.Text(str(g.get("name") or "Группа"), size=15,
+                            weight=ft.FontWeight.W_700, color=t["bone"],
+                            max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                    self._muted(desc, size=11, max_lines=2),
+                ], spacing=2, expand=True),
+                ft.Icon(ft.Icons.GROUP, size=18, color=t["gold"]),
+            ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            self._section("Новая запись"),
+            self._input(value=self.post_draft,
+                        placeholder="Текст записи в блоге…",
+                        on_change=self._on_post_text_change,
+                        height=44, text_size=13),
+        ]
+        chips = []
+        if self._post_image:
+            chips.append(self._attach_chip("🖼 картинка",
+                                          self._drop_post_image, t))
+        if self._post_track:
+            chips.append(self._attach_chip(
+                "♫ " + str(self._post_track.get("title") or "трек"),
+                self._drop_post_track, t))
+        if chips:
+            children.append(ft.Row(chips, spacing=6,
+                                  vertical_alignment=ft.CrossAxisAlignment.CENTER))
+        children.append(ft.Row([
+            self._btn("🖼", self._pick_post_image, tone="plain",
+                      width=46, height=38, text_size=13),
+            self._btn("♫ трек", self._toggle_track_picker, tone="gold",
+                      width=94, height=38, text_size=11),
+            self._btn("Опубликовать" if not self._editing_post else "Сохранить",
+                      self._on_publish_post, tone="primary",
+                      expand=True, height=38, text_size=12),
+        ], spacing=8))
+        if self.track_picker_open:
+            children.append(self._track_picker(t))
+        children.append(self._section("Записи"))
+
+        posts = profile_cards.group_posts(gid)
+        if not posts:
+            children.append(self._muted(
+                "Записей пока нет — опубликуй первую запись выше.",
+                size=12, max_lines=2))
+        for p in posts:
+            children.append(self._post_card(gid, p, t))
+        return self._card(ft.Column(children, spacing=10), pad=14,
+                          border_color=hexrgba(t["gold"], 0.32))
+
+    def _attach_chip(self, text, on_drop, t):
+        return ft.Container(
+            content=ft.Row([
+                ft.Text(str(text)[:40], size=10, color=t["gold"], max_lines=1,
+                        overflow=ft.TextOverflow.ELLIPSIS),
+                ft.Icon(ft.Icons.CLOSE, size=12, color=t["ash"]),
+            ], spacing=4, tight=True),
+            padding=ft.Padding(8, 5, 8, 5),
+            border_radius=10,
+            bgcolor=hexrgba(t["gold"], 0.10),
+            border=ft.Border.all(1, hexrgba(t["gold"], 0.30)),
+            on_click=on_drop,
+        )
+
+    def _drop_post_image(self, e):
+        self._post_image = None
+        self.redraw()
+
+    def _drop_post_track(self, e):
+        self._post_track = None
+        self.redraw()
+
+    def _toggle_track_picker(self, e):
+        self.track_picker_open = not self.track_picker_open
+        self.redraw()
+
+    def _track_picker(self, t):
+        tracks = profile_cards.music_tracks()
+        if not tracks:
+            return self._muted("В «Моей музыке» пусто — сначала добавь аудио.",
+                               size=11, max_lines=2)
+        rows = []
+        for tr in tracks[:12]:
+            title = str(tr.get("title") or "Без названия")
+            artist = str(tr.get("artist") or "")
+            rows.append(ft.TextButton(
+                content=ft.Row([
+                    ft.Icon(ft.Icons.MUSIC_NOTE, size=14, color=t["gold"]),
+                    ft.Text(title, size=12, color=t["bone"], max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS, expand=True),
+                    ft.Text(artist, size=10, color=t["ash"], max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS),
+                ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                on_click=lambda e, item=tr: self._attach_post_track(item),
+            ))
+        return ft.Container(
+            content=ft.Column(rows, spacing=2, scroll=ft.ScrollMode.AUTO),
+            padding=ft.Padding(8, 6, 8, 6),
+            border_radius=10,
+            bgcolor=hexrgba(t["panel2"], 0.70),
+            border=ft.Border.all(1, hexrgba(t["gold"], 0.20)),
+            height=190,
+        )
+
+    def _attach_post_track(self, item):
+        self._post_track = dict(item)
+        self.track_picker_open = False
+        self.redraw()
+
+    def _on_post_text_change(self, e):
+        self.post_draft = str(getattr(e.control, "value", "") or "")
+
+    def _on_publish_post(self, e):
+        gid = str(self.group_view or "")
+        if not gid:
+            return
+        text = (self.post_draft or "").strip()
+        if not text and not self._post_image and not self._post_track:
+            self.toast("Пустая запись — добавь текст, картинку или трек")
+            return
+        try:
+            if self._editing_post:
+                profile_cards.delete_post(gid, self._editing_post)
+            post = profile_cards.publish_post(
+                gid, text, image=self._post_image, track=self._post_track,
+                author=profile_cards.display_name())
+        except Exception as exc:
+            self.toast("Ошибка публикации: " + str(exc)[:80])
+            return
+        if not post:
+            self.toast("Не удалось опубликовать запись")
+            return
+        self.post_draft = ""
+        self._post_image = None
+        self._post_track = None
+        self._editing_post = None
+        self.toast("Запись опубликована")
+        self.request_redraw(force=True)
+
+    def _edit_post(self, gid, post):
+        """✎: запись переносится в композер для правки (Этап 7)."""
+        self.post_draft = str(post.get("text") or "")
+        self._post_image = str(post.get("image") or "") or None
+        tr = post.get("track")
+        self._post_track = dict(tr) if isinstance(tr, dict) else None
+        self._editing_post = str(post.get("id") or "")
+        self.track_picker_open = False
+        self.redraw()
+
+    def _delete_post(self, gid, pid):
+        try:
+            ok = profile_cards.delete_post(gid, pid)
+        except Exception as exc:
+            self.toast("Ошибка удаления: " + str(exc)[:80])
+            return
+        if not ok:
+            self.toast("Запись не найдена")
+            return
+        if self._editing_post == str(pid):
+            self._editing_post = None
+        self.toast("Запись удалена")
+        self.request_redraw(force=True)
+
+    def _post_card(self, gid, post, t):
+        """Запись блога: автор, дата, текст, картинка, трек, ✎/✕."""
+        text = str(post.get("text") or "").strip()
+        image = str(post.get("image") or "").strip()
+        track = post.get("track")
+        children = [
+            ft.Row([
+                ft.Text(str(post.get("author") or profile_cards.display_name()),
+                        size=12, weight=ft.FontWeight.W_600, color=t["bone"],
+                        max_lines=1, overflow=ft.TextOverflow.ELLIPSIS,
+                        expand=True),
+                ft.Text(profile_cards.fmt_date(post.get("ts")), size=10,
+                        color=t["ash"], no_wrap=True),
+            ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ]
+        if text:
+            children.append(ft.Text(text, size=12.5, color=t["bone"],
+                                   max_lines=10))
+        if image:
+            children.append(ft.Image(src=image, height=150,
+                                     fit=ft.BoxFit.COVER, expand=True))
+        if isinstance(track, dict):
+            children.append(ft.Row([
+                ft.Icon(ft.Icons.MUSIC_NOTE, size=14, color=t["gold"]),
+                ft.Text(str(track.get("title") or "Трек"), size=12,
+                        color=t["bone"], max_lines=1,
+                        overflow=ft.TextOverflow.ELLIPSIS, expand=True),
+                ft.IconButton(ft.Icons.PLAY_ARROW, icon_size=17,
+                              icon_color=t["gold"], tooltip="Слушать",
+                              on_click=lambda e, tr=track:
+                                  self._start_play([tr], 0, go_player=False)),
+            ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+        children.append(ft.Row([
+            ft.Container(expand=True),
+            self._btn("✎", lambda e, g=gid, p=post: self._edit_post(g, p),
+                      tone="plain", width=44, height=32, text_size=13),
+            self._btn("✕", lambda e, g=gid, p=post: self._delete_post(
+                g, str(p.get("id") or "")),
+                tone="danger", width=44, height=32, text_size=13),
+        ], spacing=6))
+        return self._card(ft.Column(children, spacing=8), pad=12,
+                          border_color=hexrgba(t["gold"], 0.16))
 
     # --- вкладка Синхронизация ---
 
@@ -2329,6 +3047,25 @@ class NocturneApp:
         self.profile_rune = str(rune)
         self._persist_ui_state(rune=self.profile_rune)
         self.redraw()
+
+    # --- Имя / Фамилия (Этап 6/7) ---
+
+    def _on_first_name_change(self, e):
+        self.first_name = str(getattr(e.control, "value", "") or "")
+
+    def _on_last_name_change(self, e):
+        self.last_name = str(getattr(e.control, "value", "") or "")
+
+    def _on_save_name(self, e):
+        try:
+            first, last = profile_cards.save_name(self.first_name, self.last_name)
+        except Exception as exc:
+            self.toast("Не удалось сохранить имя: " + str(exc)[:80])
+            return
+        self.first_name, self.last_name = first, last
+        full = profile_cards.display_name()
+        self.toast("Имя сохранено: " + full)
+        self.request_redraw(force=True)
 
     def _select_profile_section(self, section):
         self.profile_section = str(section)

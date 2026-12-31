@@ -19,10 +19,11 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog
                                QWidget)
 
 from core import assets_registry as ar
+from core import layout as bp
 from core import player, store
 from desktop import anim
 from desktop.avatar_ui import Avatar, FRAMES
-from desktop.contacts import FRIENDS, friend_avatar
+from desktop.contacts import FRIENDS, friend_avatar, friend_display, friend_note
 from desktop.sticker_ui import EmojiPicker, StickerPicker, svg_icon
 from desktop.views import BasePage, card, current_theme, fmt_date, label
 
@@ -138,13 +139,24 @@ class FriendRow(QFrame):
         tx = QVBoxLayout()
         tx.setContentsMargins(0, 0, 0, 0)
         tx.setSpacing(0)
-        name = QLabel(str(f.get("name") or self._fid))
-        name.setObjectName("friendName")
-        note = QLabel(str(f.get("note") or ""))
-        note.setObjectName("wallHint")
-        tx.addWidget(name)
-        tx.addWidget(note)
+        # Этап 7: вместо «Избранное / Я» — Имя/Фамилия (ник, «Мой профиль»)
+        self.name_lbl = QLabel(friend_display(self._fid))
+        self.name_lbl.setObjectName("friendName")
+        self.name_lbl.setWordWrap(True)              # длинное имя переносится, не обрезается
+        self.note_lbl = QLabel(friend_note(self._fid))
+        self.note_lbl.setObjectName("wallHint")
+        self.note_lbl.setWordWrap(True)
+        tx.addWidget(self.name_lbl)
+        tx.addWidget(self.note_lbl)
         lay.addLayout(tx, 1)
+
+    def refresh(self):
+        """Перечитать Имя/Фамилию из профиля после редактирования (Этап 7)."""
+        try:
+            self.name_lbl.setText(friend_display(self._fid))
+            self.note_lbl.setText(friend_note(self._fid))
+        except RuntimeError:
+            pass
 
     def mousePressEvent(self, ev):
         if ev.button() == Qt.LeftButton:
@@ -345,21 +357,34 @@ class ProfilePage(BasePage):
         info = QVBoxLayout()
         info.setContentsMargins(0, 54, 0, 0)
         info.setSpacing(5)
-        self.nick = QLineEdit()
-        self.nick.setObjectName("nickEdit")
-        self.nick.setPlaceholderText("Ник")
-        self.nick.editingFinished.connect(self.save_nick)
-        info.addWidget(self.nick)
-        # Имя/Фамилия (Этап 6): отображаются в шапке профиля
-        nrow = QHBoxLayout()
-        self.full_name = label("", "title")
-        nrow.addWidget(self.full_name)
+        # Этап 7: крупный заголовок рядом с аватаром — Имя/Фамилия
+        # (иначе ник или «Мой профиль»), а не legacy-заглушка «Избранное».
+        trow = QHBoxLayout()
+        trow.setSpacing(10)
+        self.header_title = QLabel("")
+        self.header_title.setObjectName("profileName")
+        self.header_title.setMinimumWidth(0)
+        trow.addWidget(self.header_title, 1)
         self.btn_edit_name = QPushButton("✎ Имя")
         self.btn_edit_name.setObjectName("chip")
         self.btn_edit_name.setToolTip("Задать Имя и Фамилию")
         self.btn_edit_name.clicked.connect(self.edit_name)
-        nrow.addWidget(self.btn_edit_name)
-        nrow.addStretch(1)
+        trow.addWidget(self.btn_edit_name, 0, Qt.AlignTop)
+        info.addLayout(trow)
+        # Строка под заголовком: подсказка/полное имя (контракт Этапа 6)
+        # и компактное редактирование ника.
+        nrow = QHBoxLayout()
+        nrow.setSpacing(8)
+        self.full_name = label("", "title")
+        nrow.addWidget(self.full_name, 1)
+        nick_cap = label("Ник", "muted")
+        nrow.addWidget(nick_cap, 0, Qt.AlignVCenter)
+        self.nick = QLineEdit()
+        self.nick.setObjectName("nickEditSmall")
+        self.nick.setPlaceholderText("необязательно")
+        self.nick.setMaximumWidth(170)
+        self.nick.editingFinished.connect(self.save_nick)
+        nrow.addWidget(self.nick, 0, Qt.AlignVCenter)
         info.addLayout(nrow)
         mid = QHBoxLayout()
         self.status = QComboBox()
@@ -456,7 +481,8 @@ class ProfilePage(BasePage):
 
         # --- Правая колонка: Друзья, Музыка, Группы (Этап 6) ---
         # Карточки объединены в один скроллируемый столбец: при открытии
-        # панели сервисов скрывается и возвращается целиком.
+        # панели сервисов скрывается и возвращается целиком. Этап 7:
+        # на узком окне (< 1000 px) карточки перетекают в ленту профиля.
         fr = card()
         fl = QVBoxLayout(fr)
         fl.setSpacing(6)
@@ -479,6 +505,8 @@ class ProfilePage(BasePage):
         fl.addStretch(1)
         fl.addWidget(label("Клик по другу открывает диалог", "wallHint", True))
         self._friends_card = fr
+        music_card = self._build_music_card()
+        groups_card = self._build_groups_card()
 
         self.right_col = QWidget()
         self.right_col.setObjectName("rightCol")
@@ -491,8 +519,8 @@ class ProfilePage(BasePage):
         rc.setContentsMargins(0, 0, 0, 0)
         rc.setSpacing(12)
         rc.addWidget(fr)                    # «Друзья» — сверху колонки
-        rc.addWidget(self._build_music_card())
-        rc.addWidget(self._build_groups_card())
+        rc.addWidget(music_card)
+        rc.addWidget(groups_card)
         rc.addStretch(1)
         col_scroll.setWidget(col_host)
         col_lay = QVBoxLayout(self.right_col)
@@ -501,16 +529,67 @@ class ProfilePage(BasePage):
         col_lay.addWidget(col_scroll, 1)
         self.right_col.setFixedWidth(250)
         body.addWidget(self.right_col)      # во всю высоту строки
+        self.body = body                    # для брейкпоинтов Этапа 7
+        self._col_layout = rc               # раскладка колонки (возврат из ленты)
         self.layout_.addLayout(body, 1)
+
+        # --- Брейкпоинты Этапа 7 (core.layout) ---
+        self._col_cards = [fr, music_card, groups_card]   # карточки колонки
+        self._bp_mode = None                # текущий режим раскладки
+        self._col_visible = True            # видимость колонки (панель ВК)
         self.update_name_label()
+
+    # --- Брейкпоинты Этапа 7 (core.layout) ---
+
+    def adapt_to_width(self, window_width):
+        """Умное заполнение правой колонки по ширине окна:
+
+        - ≥ 1320 px: три колонки, колонка 250–280 px (wide);
+        - 1000–1319 px: компактная колонка 220–240 px (compact);
+        - < 1000 px: «Друзья · Музыка · Группы» перетекают в низ
+          центральной ленты внутрь общего вертикального QScrollArea
+          (narrow) — центр не сжимается в узкую полосу и не наложится.
+        """
+        mode = bp.desktop_mode(window_width)
+        if (mode == self._bp_mode
+                or not hasattr(self, "_col_cards")
+                or not hasattr(self, "body")):
+            return
+        self._bp_mode = mode
+        if mode == "narrow":
+            self.body.removeWidget(self.right_col)
+            self.right_col.hide()
+            idx = max(0, self.feed.count() - 1)      # перед stretch-пространством
+            for w in self._col_cards:                # порядок: Друзья, Музыка, Группы
+                self.feed.insertWidget(idx, w)
+                idx += 1
+        else:
+            for w in self._col_cards:                # возврат из ленты в колонку
+                self.feed.removeWidget(w)
+            for i, w in enumerate(self._col_cards):
+                self._col_layout.insertWidget(i, w)
+            self.right_col.setFixedWidth(bp.desktop_column_width(mode))
+            self.body.addWidget(self.right_col)
+        self._apply_col_visibility()
+
+    def _apply_col_visibility(self):
+        """Скрытие/возврат колонки — целиком (wide/compact) или карточек
+        в ленте (narrow), в зависимости от открытой панели сервисов."""
+        on = self._col_visible
+        if self._bp_mode == "narrow":
+            for w in self._col_cards:
+                w.setVisible(on)
+        else:
+            for w in self._col_cards:
+                w.setVisible(True)       # внутри колонки всё видимо
+            self.right_col.setVisible(on)
 
     def set_friends_visible(self, on):
         """Правая колонка (Друзья · Музыка · Группы): целиком скрывается,
         когда справа открыта встроенная панель сервисов (чтобы не сжимать
         центр дважды), и возвращается при закрытии панели."""
-        col = getattr(self, "right_col", None)
-        if col is not None:
-            col.setVisible(bool(on))
+        self._col_visible = bool(on)
+        self._apply_col_visibility()
 
     def _friends_icon(self):
         """Векторная иконка раздела «Друзья» в заголовке колонки."""
@@ -543,7 +622,7 @@ class ProfilePage(BasePage):
     # --- Сохранение полей ---
 
     def save_nick(self):
-        text = self.nick.text().strip()[:40] or "Избранное"
+        text = self.nick.text().strip()[:40] or "Мой профиль"
         if text != self.profile.get("nick"):
             self.profile["nick"] = text
             store.save_profile(self.profile)
@@ -551,7 +630,7 @@ class ProfilePage(BasePage):
     # --- Имя/Фамилия (Этап 6) ---
 
     def update_name_label(self):
-        """Актуальные Имя и Фамилия в шапке профиля."""
+        """Актуальные Имя и Фамилия в шапке профиля (Этап 6 + Этап 7)."""
         first = str(self.profile.get("first_name") or "").strip()
         last = str(self.profile.get("last_name") or "").strip()
         full = (first + " " + last).strip()
@@ -559,6 +638,28 @@ class ProfilePage(BasePage):
         self.full_name.setObjectName("title" if full else "muted")
         self.full_name.style().unpolish(self.full_name)
         self.full_name.style().polish(self.full_name)
+        # Крупный заголовок: Имя/Фамилия → ник → «Мой профиль»
+        # (legacy «Избранное» как ник не показываем).
+        self._header_title_full = store.profile_display_name(self.profile)
+        self.header_title.setText(self._header_title_full)
+        self._elide_header_title()
+
+    def _elide_header_title(self):
+        """Длинное имя/ник обрезается многоточием, а не ломает раскладку."""
+        lbl = getattr(self, "header_title", None)
+        if lbl is None:
+            return
+        text = getattr(self, "_header_title_full", None) or lbl.text()
+        avail = max(60, lbl.width() - 4)
+        fm = lbl.fontMetrics()
+        lbl.setText(fm.elidedText(str(text), Qt.ElideRight, avail))
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        win = self.window()
+        if win is not None:
+            self.adapt_to_width(win.width())         # брейкпоинты по ширине окна
+        self._elide_header_title()
 
     def edit_name(self):
         """Диалог редактирования Имени и Фамилии."""
@@ -578,8 +679,14 @@ class ProfilePage(BasePage):
         self.profile["last_name"] = last
         store.save_profile(self.profile)
         self.update_name_label()
+        self.refresh_friend_rows()
         self.sig.notify.emit("Имя и фамилия сохранены" if (first or last)
                              else "Имя и фамилия очищены")
+
+    def refresh_friend_rows(self):
+        """Карточки контактов в колонке «Друзья» перечитывают имена (Этап 7)."""
+        for row in self.findChildren(FriendRow):
+            row.refresh()
 
     def save_status(self, text):
         text = str(text or "").strip()[:60]
@@ -785,11 +892,22 @@ class ProfilePage(BasePage):
 
     # --- Отрисовка стены ---
 
+    def _in_feed(self, w):
+        """Карточки правой колонки живут в ленте на узком окне (Этап 7)
+        и не должны удаляться вместе с записями стены."""
+        return any(w is c for c in self._col_cards)
+
     def render_feed(self):
-        while self.feed.count() > 1:
-            it = self.feed.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+        # чистим только записи стены: карточки колонки (narrow) не трогаем
+        i = 0
+        while i < self.feed.count():
+            it = self.feed.itemAt(i)
+            w = it.widget()
+            if w is None or self._in_feed(w):
+                i += 1
+                continue
+            self.feed.takeAt(i)
+            w.deleteLater()
         posts = self.profile.get("posts") or []
         if not posts:
             empty = label("На стене пока пусто — опубликуй первую запись", "muted")
@@ -811,7 +929,7 @@ class ProfilePage(BasePage):
         vl = QVBoxLayout(c)
         vl.setSpacing(8)
         head = QHBoxLayout()
-        head.addWidget(label(self.profile.get("nick") or "Избранное", "title"))
+        head.addWidget(label(store.profile_display_name(self.profile), "title"))
         head.addWidget(label(fmt_date(post.get("ts")), "wallHint"))
         head.addStretch(1)
         if post.get("own", True):
@@ -881,7 +999,11 @@ class ProfilePage(BasePage):
         add.setObjectName("chip")
         add.setToolTip("Загрузить аудиофайлы (.mp3, .flac, .ogg, .wav) "
                        "в личную музыку профиля")
-        add.clicked.connect(self.add_music)
+        # Важно: clicked испускает bool (checked), а add_music(files) принимает
+        # список путей — прямое соединение передало бы False в files и диалог
+        # не открылся бы (Этап 7, реальный клик мышью).
+        add.clicked.connect(lambda _checked=False: self.add_music())
+        self.btn_music_add = add
         h.addWidget(add)
         ml.addLayout(h)
         self.music_list = QVBoxLayout()
@@ -909,6 +1031,7 @@ class ProfilePage(BasePage):
         add.setObjectName("chip")
         add.setToolTip("Создать локальную группу: название, описание, аватар")
         add.clicked.connect(self.create_group)
+        self.btn_group_add = add
         h.addWidget(add)
         gl.addLayout(h)
         self.groups_list = QVBoxLayout()
@@ -942,6 +1065,9 @@ class ProfilePage(BasePage):
     def add_music(self, files=None):
         """+ Добавить: загрузка локальных аудиофайлов в личную музыку
         (копируются в папку профиля profile_music/)."""
+        # Защита от сигнала clicked(bool): bool не является списком путей.
+        if files is not None and not isinstance(files, (list, tuple)):
+            files = None
         if files is None:
             files, _ = QFileDialog.getOpenFileNames(
                 self, "Добавить в личную музыку", os.path.expanduser("~"),
@@ -986,7 +1112,9 @@ class ProfilePage(BasePage):
             sub = str(g.get("desc") or "").strip()
             if not sub:
                 sub = f"записей: {len(g.get('posts') or [])}"
-            row_w = ColRow(str(g.get("name") or "Группа"), sub[:46])
+            elif len(sub) > 46:            # описание обрезается с многоточием
+                sub = sub[:45] + "…"
+            row_w = ColRow(str(g.get("name") or "Группа"), sub)
             row_w.setToolTip(str(g.get("desc") or "Открыть страницу группы"))
             row_w.clicked.connect(
                 lambda _=False, gid=str(g.get("id")): self.sig.open_group.emit(gid))
@@ -1038,6 +1166,7 @@ class ProfilePage(BasePage):
             self.offset.blockSignals(False)
         self.render_feed()
         self.update_name_label()             # Этап 6: Имя/Фамилия в шапке
+        self.refresh_friend_rows()           # Этап 7: актуальные имена в «Друзьях»
         self.render_music()                  # Этап 6: плашка «Музыка»
         self.render_groups()                 # Этап 6: плашка «Группы»
 

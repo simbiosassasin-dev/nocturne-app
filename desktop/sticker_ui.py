@@ -7,7 +7,8 @@ import os
 
 from PySide6.QtCore import (QEasingCurve, QByteArray, Property, QPointF,
                             QPropertyAnimation, QRectF, Qt, Signal)
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtGui import (QColor, QFont, QFontDatabase, QPainter, QPen,
+                           QPixmap)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLabel,
                                QPushButton, QScrollArea, QSizePolicy,
@@ -125,10 +126,115 @@ class StickerIcon(QPushButton):
         p.end()
 
 
+# --- Эмодзи-ячейки (Этап 7: явный стек цветных эмодзи-шрифтов) ---
+
+# Канонический стек из требования + Linux-резервы. QSS понимает список
+# семейств через запятую, но шрифт, который числится в системе и содержит
+# эмодзи-таблицу, может не отрисовать цветные глифы в конкретной сборке Qt
+# (например, COLRv1 Noto в некоторых версиях) — тогда более поздние
+# семейства не опрашиваются. Поэтому перед показом определяем реально
+# рабочее семейство коротким рендер-тестом (emoji_font_family()).
+EMOJI_FONT_STACK = [
+    "Noto Color Emoji", "Segoe UI Emoji", "Apple Color Emoji",
+    "Twemoji", "Noto Emoji",
+]
+EMOJI_FONT_CSS = ('"Noto Color Emoji", "Segoe UI Emoji", "Apple Color Emoji", '
+                  '"Twemoji", "Noto Emoji", sans-serif')
+_emoji_family_cache = None
+
+
+def _font_renders_emoji(family, ch="😀"):
+    """Рендер-тест семейства: рисуем эмодзи и считаем непрозрачные пиксели."""
+    try:
+        pm = QPixmap(48, 48)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        f = QFont(family)
+        f.setPixelSize(34)
+        p.setFont(f)
+        p.setPen(QColor("#FFFFFF"))
+        p.drawText(QRectF(0, 0, 48, 48), Qt.AlignCenter, ch)
+        p.end()
+        img = pm.toImage()
+        ink = 0
+        for y in range(0, 48, 2):
+            for x in range(0, 48, 2):
+                if img.pixelColor(x, y).alpha() > 24:
+                    ink += 1
+        return ink >= 8
+    except Exception:
+        return False
+
+
+def emoji_font_family():
+    """Первое семейство из стека, реально рисующее эмодзи (кэш)."""
+    global _emoji_family_cache
+    if _emoji_family_cache:
+        return _emoji_family_cache
+    try:
+        available = set(QFontDatabase.families())
+    except Exception:
+        available = set()
+    for fam in EMOJI_FONT_STACK:
+        if fam in available and _font_renders_emoji(fam):
+            _emoji_family_cache = fam
+            return fam
+    _emoji_family_cache = EMOJI_FONT_STACK[0]
+    return _emoji_family_cache
+
+
+def emoji_grid_qss():
+    """Стиль ячеек эмодзи: прозрачный фон, нет обводки до наведения.
+
+    Шрифт ставится рабочим семейством первым, дальше — полный стек
+    требования (для переноса настроек на Windows/macOS)."""
+    fam = emoji_font_family()
+    return f"""
+    QPushButton#emojiCell {{
+        font-family: "{fam}", {EMOJI_FONT_CSS};
+        font-size: 20px;
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 9px;
+        padding: 0;
+        margin: 0;
+    }}
+    QPushButton#emojiCell:hover {{
+        background: rgba(212, 176, 106, 0.16);
+        border: 1px solid rgba(212, 176, 106, 0.45);
+    }}
+    QPushButton#emojiCell:pressed {{
+        background: rgba(166, 58, 74, 0.32);
+    }}
+    """
+
+
+class EmojiCellButton(QPushButton):
+    """Ячейка эмодзи: настоящий текст с цветным эмодзи-шрифтом.
+
+    В отличие от кастомно рисуемого StickerButton, здесь используется
+    QPushButton + QSS со стеком шрифтов — это гарантирует цветные эмодзи
+    на Windows (Segoe UI Emoji), macOS (Apple Color Emoji) и Linux
+    (Noto/Twemoji)."""
+    chosen = Signal(str, str)          # pack_id == "emoji", sid == символ
+
+    def __init__(self, ch, cell=46, parent=None):
+        super().__init__(str(ch), parent)
+        self._ch = str(ch)
+        self.pack = EMOJI_TAB              # совместимость с API StickerButton
+        self.sid = self._ch
+        self.setObjectName("emojiCell")
+        self.setFixedSize(int(cell), int(cell))
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(self._ch)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.clicked.connect(lambda _checked=False:
+                             self.chosen.emit(EMOJI_TAB, self._ch))
+
+
 class StickerButton(QWidget):
     """Ячейка сетки: стикер увеличивается при наведении, клик — выбор."""
     chosen = Signal(str, str)          # pack_id, sticker_id
-
     def __init__(self, pack, sid, title="", cell=84, parent=None):
         super().__init__(parent)
         self.pack = pack
@@ -228,6 +334,8 @@ class StickerGrid(QWidget):
         self.cell = int(cell)
         self.emoji_cell = int(emoji_cell or min(self.cell, 46))
         self.pack = None
+        # Этап 7: стек цветных эмодзи-шрифтов и прозрачные ячейки
+        self.setStyleSheet(emoji_grid_qss())
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(8)
@@ -311,7 +419,7 @@ class StickerGrid(QWidget):
             self.grid.addWidget(head, row, 0, 1, self.columns)
             row += 1
             for i, ch in enumerate(items):
-                btn = StickerButton(EMOJI_TAB, ch, ch, cell=self.emoji_cell)
+                btn = EmojiCellButton(ch, cell=self.emoji_cell)
                 btn.chosen.connect(self.chosen.emit)
                 self.grid.addWidget(btn, row + i // self.columns,
                                     i % self.columns)

@@ -127,9 +127,8 @@ class GroupPage(BasePage):
         self.render_feed(group)
 
     def _author_name(self, profile):
-        full = (str(profile.get("first_name") or "").strip() + " "
-                + str(profile.get("last_name") or "").strip()).strip()
-        return full or str(profile.get("nick") or "Избранное")
+        # Этап 7: автор записей — Имя/Фамилия (ник, «Мой профиль»)
+        return store.profile_display_name(profile)
 
     # --- Записи: создание/редактирование/удаление ---
 

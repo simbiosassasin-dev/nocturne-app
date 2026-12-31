@@ -17,7 +17,8 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
 from core import assets_registry as ar, store
 from desktop import anim
 from desktop.avatar_ui import Avatar
-from desktop.contacts import (FRIENDS, GUIDE_STICKERS, friend, friend_avatar,
+from desktop.contacts import (FRIENDS, GUIDE_STICKERS, chat_title, friend,
+                              friend_avatar, friend_display, friend_note,
                               my_avatar)
 from desktop.sticker_ui import StickerGrid, StickerIcon
 from desktop.views import BasePage, current_theme, fmt_date, label
@@ -221,9 +222,10 @@ class ChatPage(BasePage):
         self.dialogs = QListWidget()
         self.dialogs.currentRowChanged.connect(self._row_changed)
         for f in FRIENDS:
-            item = QListWidgetItem(f"●  {f['name']}")
+            # Этап 7: у «me» — Имя/Фамилия из профиля вместо «Избранное / Я»
+            item = QListWidgetItem(f"●  {friend_display(f['id'])}")
             item.setData(Qt.UserRole, f["id"])
-            item.setToolTip(f["note"])
+            item.setToolTip(friend_note(f["id"]))
             self.dialogs.addItem(item)
         left.addWidget(self.dialogs)
         wleft = QWidget()
@@ -295,8 +297,14 @@ class ChatPage(BasePage):
         self._leave_timer.timeout.connect(self._leave_hide)
         self.input_bar.icon.installEventFilter(self)
         self.popover.installEventFilter(self)
-        self._app_filter = False        # фильтр приложения — только пока поповер открыт
+        # Фильтр «клик вне поповера» — только пока поповер открыт.
+        # Ставится НЕ на QApplication (в PySide6 6.12 Python-eventFilter на
+        # QApplication падает с segfault на внутренних C++-объектах без
+        # Python-обёртки, например при создании QWebEngineView), а на уже
+        # обёрнутые виджеты главного окна, и снимается синхронно.
+        self._app_filter = False
         self._filter_gen = 0
+        self._filter_targets = []
 
         # Связка строки ввода
         self.input_bar.input.returnPressed.connect(self.send)
@@ -337,27 +345,50 @@ class ChatPage(BasePage):
         return super().eventFilter(obj, ev)
 
     def _set_app_filter(self, on):
-        """Клик вне поповера: ловим события приложения, пока он открыт."""
-        app = QApplication.instance()
-        if app is None:
-            return
+        """Клик вне поповера: ловим нажатия на виджетах главного окна."""
         self._filter_gen += 1
-        gen = self._filter_gen
-        if on and not self._app_filter:
+        if on:
+            if self._app_filter:
+                return
+            # Сначала собираем виджеты (findChildren создаёт для всех
+            # Python-обёртки), и только потом ставим eventFilter — иначе
+            # обёртка C++-объекта во время доставки события опасна в PySide6.
+            win = self.window() if self.parentWidget() is not None else None
+            targets = []
+            seen = set()
+            if win is not None:
+                candidates = [win] + win.findChildren(QWidget)
+            else:
+                candidates = [self] + self.findChildren(QWidget)
+            for w in candidates:
+                if w is None or id(w) in seen:
+                    continue
+                seen.add(id(w))
+                targets.append(w)
+            installed = []
+            for w in targets:
+                try:
+                    w.installEventFilter(self)
+                    installed.append(w)
+                except RuntimeError:
+                    continue
+            self._filter_targets = installed
             self._app_filter = True
-            app.installEventFilter(self)
-        elif not on and self._app_filter:
+        else:
             self._app_filter = False
-            # снимаем вне текущего вызова eventFilter (и с защитой от
-            # повторного показа поповера в этом же цикле)
-            QTimer.singleShot(0, lambda: self._remove_app_filter(gen))
+            self._remove_app_filter(self._filter_gen)
 
-    def _remove_app_filter(self, gen):
-        if self._app_filter or gen != self._filter_gen:
+    def _remove_app_filter(self, gen=None):
+        if self._app_filter:
             return
-        app = QApplication.instance()
-        if app is not None:
-            app.removeEventFilter(self)
+        if gen is not None and gen != self._filter_gen:
+            return
+        targets, self._filter_targets = self._filter_targets, []
+        for w in targets:
+            try:
+                w.removeEventFilter(self)
+            except RuntimeError:
+                pass
 
     @staticmethod
     def _under(widget, global_pos):
@@ -563,8 +594,17 @@ class ChatPage(BasePage):
     # --- Отрисовка ленты сообщений ---
 
     def reload(self):
+        self._refresh_dialog_list()         # Имя/Фамилия могли измениться
         if self.fid:
             self.render()
+
+    def _refresh_dialog_list(self):
+        """Этап 7: актуальные отображаемые имена в списке диалогов."""
+        for i in range(self.dialogs.count()):
+            item = self.dialogs.item(i)
+            fid = item.data(Qt.UserRole)
+            item.setText(f"●  {friend_display(fid)}")
+            item.setToolTip(friend_note(fid))
 
     def render(self):
         while self.thread_vbox.count() > 1:
@@ -576,7 +616,8 @@ class ChatPage(BasePage):
             self.thread_status.setText("")
             return
         f = friend(self.fid)
-        self.thread_title.setText(str(f.get("name") or self.fid))
+        # с самим собой — «Избранное» (единственное место заглушки, Этап 7)
+        self.thread_title.setText(chat_title(self.fid))
         self.thread_status.setText(str(f.get("note") or ""))
         # актуальный аватар и рамка — из profile.json
         their_spec, their_frame = friend_avatar(self.fid)
