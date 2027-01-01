@@ -509,6 +509,12 @@ def download_to_cache(track, source_url):
 
 def spawn_cache(track, source_url):
     try:
+        if not source_url or os.path.exists(str(source_url)):
+            return
+        if getattr(sys, "frozen", False):
+            import threading
+            threading.Thread(target=cache_track_bg, args=(track, source_url), daemon=True).start()
+            return
         payload = json.dumps({"track": track, "source_url": source_url}, ensure_ascii=False)
         b = store.b64e(payload)
         subprocess.Popen([sys.executable, "-m", "core.cli", "cachebg", b],

@@ -121,6 +121,7 @@ class QtAudioBackend(player.AudioBackend):
             self._ended = True
 
     def start(self, track, play_url, paused=False):
+        self._mp.stop()
         self._ended = False
         u = self._QUrl.fromLocalFile(play_url) if os.path.exists(str(play_url)) else self._QUrl(str(play_url))
         self._mp.setSource(u)
