@@ -82,6 +82,16 @@ jobs:
           path: dist/Nocturne.apk
           retention-days: 90
 
+      - name: Publish versioned release for rollback
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Сборка #${{ github.run_number }} (${{ github.sha }})
+          body: |
+            Архивная сборка из коммита `${{ github.sha }}` для возможности отката на прошлую версию.
+          files: dist/Nocturne.apk
+          make_latest: false
+
       - name: Attach APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:

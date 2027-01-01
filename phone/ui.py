@@ -17,7 +17,7 @@ import flet as ft
 from core import (assets_registry as ar, badges as badges_mod,
                   emoji as emoji_core, feed, friends as friends_mod,
                   layout as layout_mod, paths, player, search as search_mod,
-                  seasons, store, sync as sync_mod, themes)
+                  seasons, store, sync as sync_mod, themes, updater)
 
 try:
     from audio import FletAudioBackend
@@ -1682,8 +1682,88 @@ class NocturneApp:
 
     # --- вкладка Вкусы ---
 
+    def _check_phone_updates(self, e=None):
+        import threading
+        self._upd_status_txt = "Проверяем сборки на GitHub…"
+        self.redraw()
+
+        def _work():
+            try:
+                rels = updater.fetch_releases()
+            except Exception as exc:
+                rels = exc
+
+            def _apply():
+                if isinstance(rels, Exception):
+                    self._upd_status_txt = f"Ошибка проверки: {rels}"
+                elif not rels:
+                    self._upd_status_txt = "Подходящих APK-сборок пока нет"
+                else:
+                    self._upd_releases = rels
+                    self._upd_status_txt = f"Найдено сборок: {len(rels)} (выбери нужную ниже)"
+                self.redraw()
+
+            try:
+                self.page.run_thread(_apply)
+            except Exception:
+                _apply()
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _download_phone_release(self, item):
+        import threading
+        self._upd_status_txt = f"Скачиваем {item.get('name')}…"
+        self.redraw()
+
+        def _work():
+            try:
+                dest = updater.download_release_asset(item)
+            except Exception as exc:
+                dest = exc
+
+            def _done():
+                if isinstance(dest, Exception):
+                    self._upd_status_txt = f"Ошибка скачивания: {dest}"
+                else:
+                    self._upd_status_txt = f"APK скачан: {dest}"
+                    try:
+                        self.page.launch_url("file://" + dest)
+                    except Exception:
+                        pass
+                self.redraw()
+
+            try:
+                self.page.run_thread(_done)
+            except Exception:
+                _done()
+
+        threading.Thread(target=_work, daemon=True).start()
+
     def _tab_prefs(self):
         t = self._colors()
+        cur_bi = updater.installed_build_info()
+        cur_ver = f"Текущая сборка: {cur_bi.get('tag') or 'локальная'}" + (f" ({cur_bi['sha'][:7]})" if cur_bi.get("sha") else "")
+        upd_status = getattr(self, "_upd_status_txt", cur_ver)
+        rels = getattr(self, "_upd_releases", [])
+        rel_rows = []
+        for r in rels[:10]:
+            badge = "★ Актуальная" if r.get("is_latest") else f"↩ {r.get('published_at')}"
+            sha_s = f" [{r['sha'][:7]}]" if r.get("sha") else ""
+            rel_rows.append(ft.Row([
+                ft.Text(f"{badge}: {r.get('name')}{sha_s}", size=11, color=t["bone"],
+                        expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                self._btn("⬇ Ставить", lambda e, it=r: self._download_phone_release(it),
+                          tone="gold" if r.get("is_latest") else "muted", height=32, text_size=10),
+            ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+
+        upd_card = self._card(ft.Column([
+            self._card_head(ft.Icons.SYSTEM_UPDATE, "Обновления и откат версий"),
+            self._muted(upd_status, size=11, max_lines=2),
+            self._btn("⟳ Проверить актуальную и прошлые версии", self._check_phone_updates,
+                      tone="gold", height=36, expand=True, text_size=11),
+            *rel_rows,
+        ], spacing=6), pad=13, border_color=hexrgba(t["gold"], 0.24))
+
         sync_nav_card = self._card(ft.Column([
             self._card_head(ft.Icons.SYNC, "Синхронизация устройств"),
             ft.Row([
@@ -1772,7 +1852,7 @@ class NocturneApp:
                           height=40, expand=True, text_size=12),
             ], spacing=8),
         ], spacing=9), pad=14, border_color=hexrgba(t["gold"], 0.20))]
-        return out
+        return [upd_card] + out
 
     # --- вкладка Профиль / Плейлисты / Анализ / Моя музыка ---
 

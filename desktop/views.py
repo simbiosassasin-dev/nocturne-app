@@ -1,3 +1,4 @@
+from core import updater
 """Экраны нативного десктопного Nocturne (широкая раскладка под ПК)."""
 import json
 import os
@@ -740,6 +741,30 @@ class SettingsPage(BasePage):
     def __init__(self, sig):
         super().__init__(sig)
         self.header("Оформление и предпочтения")
+        self.layout_.addWidget(label("ОБНОВЛЕНИЯ И ОТКАТ ВЕРСИЙ", "gold"))
+        upd_box = card()
+        upd_lay = QVBoxLayout(upd_box)
+        upd_lay.setSpacing(8)
+        cur_bi = updater.installed_build_info()
+        cur_txt = f"Текущая сборка: {cur_bi.get('tag') or 'локальная'}" + (f" ({cur_bi['sha'][:7]})" if cur_bi.get("sha") else "")
+        self.upd_status = label(cur_txt, "muted", True)
+        upd_lay.addWidget(self.upd_status)
+        upd_row = QHBoxLayout()
+        self.upd_combo = QComboBox()
+        self.upd_combo.setMinimumWidth(260)
+        self.upd_combo.addItem("Нажми «Проверить сборки» для загрузки списка…", None)
+        upd_row.addWidget(self.upd_combo, 1)
+        self.btn_upd_check = QPushButton("⟳ Проверить сборки")
+        self.btn_upd_check.clicked.connect(self._check_updates)
+        self.btn_upd_install = QPushButton("⬇ Установить выбранную")
+        self.btn_upd_install.setObjectName("primary")
+        self.btn_upd_install.setEnabled(False)
+        self.btn_upd_install.clicked.connect(self._install_selected_update)
+        upd_row.addWidget(self.btn_upd_check)
+        upd_row.addWidget(self.btn_upd_install)
+        upd_lay.addLayout(upd_row)
+        self.layout_.addWidget(upd_box)
+
         self.layout_.addWidget(label("СИНХРОНИЗАЦИЯ УСТРОЙСТВ", "gold"))
         sync_card = card()
         sync_lay = QHBoxLayout(sync_card)
@@ -960,6 +985,76 @@ class SettingsPage(BasePage):
 
 
 # --- Синхронизация ---
+
+    def _check_updates(self):
+        import threading
+        self.btn_upd_check.setEnabled(False)
+        self.upd_status.setText("Загружаем список актуальных и прошлых сборок с GitHub…")
+
+        def _work():
+            try:
+                rels = updater.fetch_releases()
+            except Exception as exc:
+                rels = exc
+
+            def _apply():
+                self.btn_upd_check.setEnabled(True)
+                if isinstance(rels, Exception):
+                    self.upd_status.setText(f"Ошибка проверки: {rels}")
+                    return
+                self.upd_combo.clear()
+                if not rels:
+                    self.upd_combo.addItem("Сборки для этой ОС не найдены", None)
+                    self.btn_upd_install.setEnabled(False)
+                    self.upd_status.setText("Подходящих сборок в Releases пока нет.")
+                    return
+                for r in rels:
+                    mark = "★ Актуальная" if r.get("is_latest") else f"↩ Прошлая ({r.get('published_at')})"
+                    sha_s = f" [{r['sha'][:7]}]" if r.get("sha") else ""
+                    sz_mb = f" · {r['size'] // (1024 * 1024)} МБ" if r.get("size") else ""
+                    self.upd_combo.addItem(f"{mark}: {r.get('name')}{sha_s}{sz_mb}", r)
+                self.btn_upd_install.setEnabled(True)
+                self.upd_status.setText(f"Найдено сборок: {len(rels)}. Выбери актуальную для обновления или прошлую для отката.")
+
+            QTimer.singleShot(0, _apply)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _install_selected_update(self):
+        import threading
+        item = self.upd_combo.currentData()
+        if not isinstance(item, dict):
+            return
+        self.btn_upd_install.setEnabled(False)
+        self.btn_upd_check.setEnabled(False)
+        self.upd_status.setText(f"Скачиваем {item.get('asset_name')}…")
+
+        def _prog(done, total):
+            pct = f"{int(done * 100 / total)}%" if total > 0 else f"{done // (1024 * 1024)} МБ"
+            QTimer.singleShot(0, lambda: self.upd_status.setText(f"Скачивание {item.get('asset_name')}: {pct}"))
+
+        def _work():
+            try:
+                path = updater.download_release_asset(item, on_progress=_prog)
+                launched = updater.launch_installer(path)
+            except Exception as exc:
+                path, launched = exc, False
+
+            def _done():
+                self.btn_upd_install.setEnabled(True)
+                self.btn_upd_check.setEnabled(True)
+                if isinstance(path, Exception):
+                    self.upd_status.setText(f"Ошибка загрузки: {path}")
+                    return
+                if launched:
+                    self.upd_status.setText(f"Установщик запущен ({path}). Закрываем Nocturne для обновления…")
+                    QTimer.singleShot(1200, lambda: QApplication.instance().quit())
+                else:
+                    self.upd_status.setText(f"Файл скачан: {path}")
+
+            QTimer.singleShot(0, _done)
+
+        threading.Thread(target=_work, daemon=True).start()
 
     def _open_sync_page(self):
         win = self.window()
