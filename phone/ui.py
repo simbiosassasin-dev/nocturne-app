@@ -11,11 +11,12 @@ import json
 import os
 import threading
 import time
+import uuid
 
 import flet as ft
 
 from core import (assets_registry as ar, badges as badges_mod,
-                  emoji as emoji_core, feed, friends as friends_mod,
+                  emoji as emoji_core, feed, friends as friends_mod, guide as guide_mod,
                   layout as layout_mod, paths, player, search as search_mod,
                   seasons, store, sync as sync_mod, themes, updater)
 
@@ -2998,16 +2999,22 @@ class NocturneApp:
         shown = items if self._card_open("friends") else items[:5]
         rows = []
         for fid, name, note in shown:
-            rows.append(ft.Row([
-                self._contact_avatar(fid),
-                ft.Column([
-                    ft.Text(name, size=12, weight=ft.FontWeight.W_600,
-                            color=t["bone"], max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS),
-                    ft.Text(note, size=10, color=t["ash"], max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS),
-                ], spacing=1, expand=True),
-            ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+            rows.append(ft.Container(
+                content=ft.Row([
+                    self._contact_avatar(fid),
+                    ft.Column([
+                        ft.Text(name, size=12, weight=ft.FontWeight.W_600,
+                                color=t["bone"], max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS),
+                        ft.Text(note, size=10, color=t["ash"], max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS),
+                    ], spacing=1, expand=True),
+                    ft.Icon(ft.Icons.CHAT_BUBBLE_OUTLINE, size=14, color=t["gold"]),
+                ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                padding=ft.Padding.symmetric(horizontal=6, vertical=4),
+                border_radius=8,
+                on_click=lambda e, x=fid: self._mobile_open_chat(x),
+            ))
         body = ft.Column(rows, spacing=7) if rows else \
             self._inline_empty("☎", "Контактов пока нет")
         actions = []
@@ -3030,6 +3037,8 @@ class NocturneApp:
             self._card_head(ft.Icons.PERSON_ADD, "Друзья", len(items), actions),
             body,
         ]
+        if getattr(self, "mobile_chat_fid", None):
+            children.append(self._mobile_chat_panel())
         if getattr(self, "friends_hub_open", False):
             children.append(self._friends_hub_panel())
         else:
@@ -3039,6 +3048,132 @@ class NocturneApp:
         return self._card(ft.Column(children, spacing=9), pad=13)
 
     # --- Этап 12: инвайт-коды и заявки в друзья (Flet) ---
+
+    def _mobile_open_chat(self, fid, e=None):
+        if getattr(self, "mobile_chat_fid", None) == fid:
+            self.mobile_chat_fid = None
+        else:
+            self.mobile_chat_fid = fid
+            self.friends_hub_open = False
+        self.request_redraw(force=True)
+
+    def _mobile_chat_on_change(self, e):
+        self.mobile_chat_draft = str(getattr(e.control, "value", "") or "")
+
+    def _mobile_append_msg(self, fid, msg):
+        pr = store.load_profile()
+        chats = pr.setdefault("chats", {})
+        arr = chats.setdefault(fid, [])
+        arr.append(msg)
+        if len(arr) > 200:
+            chats[fid] = arr[-200:]
+        store.save_profile(pr)
+
+    def _mobile_send_chat(self, e=None):
+        fid = getattr(self, "mobile_chat_fid", None)
+        text = str(getattr(self, "mobile_chat_draft", "") or "").strip()
+        if not fid or not text:
+            return
+        self.mobile_chat_draft = ""
+        self._mobile_append_msg(fid, {
+            "id": uuid.uuid4().hex[:12],
+            "ts": int(time.time()),
+            "me": True,
+            "text": text[:1000],
+            "sticker": None,
+        })
+        if fid == "guide":
+            self._guide_typing = True
+            idx = getattr(self, "_mobile_guide_idx", 0)
+            self._mobile_guide_idx = idx + 1
+            try:
+                history = list(store.load_profile().get("chats", {}).get("guide") or [])
+            except Exception:
+                history = []
+
+            def worker():
+                res = guide_mod.generate_reply(text, history=history, idx=idx)
+                self._guide_typing = False
+                reply_txt = str(res.get("text") or "").strip()
+                stk = res.get("sticker")
+                if reply_txt:
+                    self._mobile_append_msg("guide", {
+                        "id": uuid.uuid4().hex[:12],
+                        "ts": int(time.time()),
+                        "me": False,
+                        "text": reply_txt,
+                        "sticker": None,
+                    })
+                if stk:
+                    self._mobile_append_msg("guide", {
+                        "id": uuid.uuid4().hex[:12],
+                        "ts": int(time.time()),
+                        "me": False,
+                        "text": "",
+                        "sticker": {"pack": stk[0], "id": stk[1]},
+                    })
+                self.request_redraw(force=True)
+
+            threading.Thread(target=worker, daemon=True).start()
+        self.request_redraw(force=True)
+
+    def _mobile_chat_panel(self):
+        t = self._colors()
+        fid = getattr(self, "mobile_chat_fid", None)
+        cname = profile_cards.friend_name(fid)
+        msgs = []
+        try:
+            msgs = list(store.load_profile().get("chats", {}).get(fid) or [])[-12:]
+        except Exception:
+            msgs = []
+        bubbles = []
+        for m in msgs:
+            is_me = bool(m.get("me"))
+            body_txt = str(m.get("text") or "").strip()
+            if not body_txt and m.get("sticker"):
+                body_txt = "✦ [Стикер Hollow Smile]"
+            if not body_txt:
+                continue
+            bubbles.append(ft.Row([
+                ft.Container(
+                    content=ft.Text(body_txt, size=11, color=t["bone"], selectable=True),
+                    padding=ft.Padding.symmetric(horizontal=10, vertical=7),
+                    border_radius=10,
+                    bgcolor=hexrgba(t["blood"], 0.35) if is_me else hexrgba(t["panel2"], 0.85),
+                    border=ft.Border.all(1, hexrgba(t["gold"], 0.25 if is_me else 0.14)),
+                )
+            ], alignment=ft.MainAxisAlignment.END if is_me else ft.MainAxisAlignment.START))
+        if getattr(self, "_guide_typing", False) and fid == "guide":
+            bubbles.append(ft.Text("Hollow Guide печатает…", size=10, color=t["gold"], italic=True))
+        if not bubbles:
+            bubbles.append(ft.Text("Сообщений пока нет — напиши первым!", size=10, color=t["ash"]))
+        return ft.Container(
+            content=ft.Column([
+                ft.Row([
+                    ft.Text(f"Диалог: {cname}", size=11, weight=ft.FontWeight.W_700,
+                            color=t["gold"], expand=True),
+                    self._btn("Закрыть", lambda e: self._mobile_open_chat(fid),
+                              tone="plain", height=26, text_size=10, radius=7),
+                ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ft.Column(bubbles, spacing=5),
+                ft.Row([
+                    ft.Container(
+                        content=self._input(
+                            value=getattr(self, "mobile_chat_draft", ""),
+                            placeholder="Сообщение…",
+                            on_change=self._mobile_chat_on_change,
+                            height=36, text_size=11,
+                        ),
+                        expand=True,
+                    ),
+                    self._btn("➤", self._mobile_send_chat, tone="primary",
+                              height=36, text_size=12, radius=9),
+                ], spacing=6),
+            ], spacing=7),
+            padding=10, border_radius=12,
+            bgcolor=hexrgba(t["panel2"], 0.55),
+            border=ft.Border.all(1, hexrgba(t["gold"], 0.24)),
+        )
 
     def _friend_toggle_hub(self, e=None):
         self.friends_hub_open = not getattr(self, "friends_hub_open", False)
