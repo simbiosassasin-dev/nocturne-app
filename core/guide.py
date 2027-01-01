@@ -75,23 +75,23 @@ def _strip_tags(html_text):
     return re.sub(r"\s+", " ", t).strip()
 
 def _search_facts(query, timeout=5.0):
-    """Ищет реальные сниппеты в сети через DuckDuckGo HTML / Lite."""
+    """Ищет реальные сниппеты в сети через DuckDuckGo HTML / Lite (GET)."""
     q = _clean_query(query)
     if len(q) < 2:
         return ""
-    body = urllib.parse.urlencode({"q": q, "kl": "ru-ru"}).encode("utf-8")
+    qs = urllib.parse.urlencode({"q": q, "kl": "ru-ru"})
     headers = {
         "User-Agent": UA,
-        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "ru-RU,ru;q=0.9",
     }
     endpoints = [
-        ("https://duckduckgo.com", r'class="result__snippet"[^>]*>(.*?)</a>'),
-        ("https://duckduckgo.com", r'class=["\']result-snippet["\'][^>]*>(.*?)</td>'),
+        (f"https://duckduckgo.com?{qs}", r'class="result__snippet"[^>]*>(.*?)</a>'),
+        (f"https://duckduckgo.com?{qs}", r'class=["\']result-snippet["\'][^>]*>(.*?)</td>'),
     ]
     for url, pattern in endpoints:
         try:
-            req = urllib.request.Request(url, data=body, method="POST", headers=headers)
+            req = urllib.request.Request(url, method="GET", headers=headers)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 html = resp.read().decode("utf-8", "ignore")
             snippets = re.findall(pattern, html, flags=re.S | re.I)
@@ -105,6 +105,7 @@ def _search_facts(query, timeout=5.0):
         except Exception:
             continue
     return ""
+
 
 def _online_conversational_reply(user_text, history=None):
     """Формирует живой ответ собеседника с опорой на интернет-поиск."""
