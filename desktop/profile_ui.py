@@ -785,9 +785,18 @@ class ProfilePage(BasePage):
         self.nick = QLineEdit()
         self.nick.setObjectName("nickEditSmall")
         self.nick.setPlaceholderText("необязательно")
-        self.nick.setMaximumWidth(170)
+        self.nick.setMaximumWidth(160)
+        self.nick.setMinimumHeight(28)
+        self.nick.returnPressed.connect(self.save_nick)
         self.nick.editingFinished.connect(self.save_nick)
         nrow.addWidget(self.nick, 0, Qt.AlignVCenter)
+        self.btn_save_nick = QPushButton("✓")
+        self.btn_save_nick.setObjectName("primary")
+        self.btn_save_nick.setToolTip("Применить ник")
+        self.btn_save_nick.setFixedSize(36, 28)
+        self.btn_save_nick.setStyleSheet("padding: 0px; font-weight: bold;")
+        self.btn_save_nick.clicked.connect(self.save_nick)
+        nrow.addWidget(self.btn_save_nick, 0, Qt.AlignVCenter)
         info.addLayout(nrow)
         mid = QHBoxLayout()
         self.status = QComboBox()
@@ -1109,9 +1118,15 @@ class ProfilePage(BasePage):
 
     def save_nick(self):
         text = self.nick.text().strip()[:40] or "Мой профиль"
+        self.nick.setText(text)
         if text != self.profile.get("nick"):
             self.profile["nick"] = text
             store.save_profile(self.profile)
+            if hasattr(self, "update_name_label"):
+                self.update_name_label()
+            if hasattr(self, "sig") and hasattr(self.sig, "notify"):
+                self.sig.notify.emit("Ник обновлён")
+        self.nick.clearFocus()
 
     # --- Имя/Фамилия (Этап 6) ---
 
@@ -1120,8 +1135,13 @@ class ProfilePage(BasePage):
         first = str(self.profile.get("first_name") or "").strip()
         last = str(self.profile.get("last_name") or "").strip()
         full = (first + " " + last).strip()
-        self.full_name.setText(full or "Имя и фамилия не заданы")
-        self.full_name.setObjectName("title" if full else "muted")
+        nick = str(self.profile.get("nick") or "").strip()
+        if nick and nick != "Мой профиль":
+            sub = f"@{nick}" if (not full or full == nick) else f"{full} · @{nick}"
+        else:
+            sub = full or "Имя и фамилия не заданы"
+        self.full_name.setText(sub)
+        self.full_name.setObjectName("title" if (full or (nick and nick != "Мой профиль")) else "muted")
         self.full_name.style().unpolish(self.full_name)
         self.full_name.style().polish(self.full_name)
         # Крупный заголовок: Имя/Фамилия → ник → «Мой профиль»
