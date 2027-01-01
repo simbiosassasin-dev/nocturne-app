@@ -1,0 +1,568 @@
+"""Локально-первый обмен заявками в друзья Nocturne (Этап 12, Задача 1).
+
+Архитектура без центральной базы пользователей:
+
+* у каждой локальной установки есть стабильный node_id и секрет в журнале
+  ``friends.json``;
+* приглашение — это подписанный HMAC-SHA256 код-возможность (capability):
+  ``NOCTURNE-FRIEND-<payload>`` или диплинк ``nocturne://friend?c=<payload>``,
+  внутри — claims (кто/когда/адреса) и одноразовый ключ приглашения;
+* заявка подписывается ключом приглашения, идемпотентна (детерминированный
+  request_id) и проверяется на стороне пригласившего;
+* принятие создаёт обычного подтверждённого друга в ``profile.json``
+  (``store.upsert_friend(..., confirmed=True)``), поэтому существующая
+  авторизация P2P-ленты и виджеты друзей продолжают работать;
+* presence (онлайн/офлайн/ник/аватар) хранится в том же журнале и переносится
+  пакетом ``nocturne.friends_v1`` поверх существующего транспорта.
+
+Модуль намеренно не импортирует Qt/Flet и не делает сетевых запросов — вся
+логика чистая и покрывается автотестом без сети. Транспорт — тонкие маршруты
+в ``core/sync.py`` и UI вызывает их в фоне.
+"""
+import hashlib
+import hmac
+import json
+import os
+import time
+import uuid
+
+from . import paths, store
+
+INVITE_TTL_SEC = 7 * 24 * 3600          # код приглашения живёт неделю
+PRESENCE_TTL_SEC = 120                  # старше 2 минут без heartbeat → offline
+CODE_PREFIX = "NOCTURNE-FRIEND-"
+DEEPLINK_SCHEME = "nocturne://friend"
+FRIEND_REQUEST_KIND = "nocturne.friend_request"
+FRIEND_ACCEPT_KIND = "nocturne.friend_accept"
+FRIEND_REJECT_KIND = "nocturne.friend_reject"
+FRIENDS_PACKET_KIND = "nocturne.friends_v1"
+PROTOCOL_VERSION = 1
+
+
+# ---------------------------------------------------------------------------
+# Базовые помощники кодирования (urlsafe base64 без паддинга)
+# ---------------------------------------------------------------------------
+
+def _b64e(raw):
+    import base64
+    if isinstance(raw, str):
+        raw = raw.encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _b64d(text):
+    import base64
+    s = str(text or "")
+    s += "=" * (-len(s) % 4)
+    return base64.urlsafe_b64decode(s.encode("ascii"))
+
+
+def _canonical(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False).encode("utf-8")
+
+
+def _hmac_hex(key_bytes, message):
+    return hmac.new(key_bytes, message, hashlib.sha256).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Журнал friends.json
+# ---------------------------------------------------------------------------
+
+def default_state():
+    return {
+        "version": PROTOCOL_VERSION,
+        "identity": {"node_id": "", "secret_hex": ""},
+        "invites": {},
+        "requests": {},
+        "presence": {},
+        "seen": [],
+        "outbox": [],
+    }
+
+
+def load_state():
+    data = store.load_json(paths.FRIENDS_LEDGER, None)
+    if not isinstance(data, dict):
+        data = default_state()
+    base = default_state()
+    base.update(data)
+    if not isinstance(base.get("invites"), dict):
+        base["invites"] = {}
+    if not isinstance(base.get("requests"), dict):
+        base["requests"] = {}
+    if not isinstance(base.get("presence"), dict):
+        base["presence"] = {}
+    if not isinstance(base.get("seen"), list):
+        base["seen"] = []
+    if not isinstance(base.get("outbox"), list):
+        base["outbox"] = []
+    if not isinstance(base.get("identity"), dict):
+        base["identity"] = {"node_id": "", "secret_hex": ""}
+    return base
+
+
+def save_state(state):
+    store.save_json(paths.FRIENDS_LEDGER, state)
+    try:
+        os.chmod(paths.FRIENDS_LEDGER, 0o600)
+    except OSError:
+        pass
+    return state
+
+
+def load_or_create_identity(state=None):
+    """Возвращает (node_id, secret_hex), создавая стабильную личность."""
+    own = state is None
+    if own:
+        state = load_state()
+    ident = state.setdefault("identity", {"node_id": "", "secret_hex": ""})
+    changed = False
+    if not ident.get("node_id"):
+        ident["node_id"] = "n_" + uuid.uuid4().hex[:16]
+        changed = True
+    if not ident.get("secret_hex"):
+        ident["secret_hex"] = os.urandom(32).hex()
+        changed = True
+    # Продублируем node_id в профиль, чтобы feed.my_peer_id() его видел.
+    try:
+        pr = store.load_profile()
+        if pr.get("friend_id") != ident["node_id"]:
+            pr["friend_id"] = ident["node_id"]
+            store.save_profile(pr)
+    except Exception:
+        pass
+    if own and changed:
+        save_state(state)
+    return ident["node_id"], ident["secret_hex"]
+
+
+def my_node_id():
+    return load_or_create_identity()[0]
+
+
+# ---------------------------------------------------------------------------
+# Пригласительный код / диплинк
+# ---------------------------------------------------------------------------
+
+def _display_name():
+    try:
+        return store.profile_display_name() or "Nocturne"
+    except Exception:
+        return "Nocturne"
+
+
+def create_invite(state=None, name=None, addresses=None, ttl=INVITE_TTL_SEC,
+                  now=None):
+    """Создаёт код приглашения и сохраняет запись-возможность в журнал.
+
+    Возвращает (code, deep_link, invite_record).
+    """
+    own = state is None
+    if own:
+        state = load_state()
+    node_id, _secret = load_or_create_identity(state)
+    now = int(time.time()) if now is None else int(now)
+    invite_id = "inv_" + uuid.uuid4().hex[:16]
+    invite_key = os.urandom(32)
+    claims = {
+        "v": PROTOCOL_VERSION,
+        "t": "nocturne.friend_invite",
+        "inv": node_id,
+        "name": str(name or _display_name())[:60],
+        "iat": now,
+        "exp": now + int(ttl),
+        "iid": invite_id,
+        "addr": [str(a) for a in (addresses or []) if str(a).strip()][:6],
+    }
+    tag = _hmac_hex(invite_key, _canonical(claims))
+    payload = {"c": claims, "k": invite_key.hex(), "s": tag}
+    token = _b64e(_canonical(payload))
+    code = CODE_PREFIX + token
+    link = DEEPLINK_SCHEME + "?c=" + token
+    state["invites"][invite_id] = {
+        "key_hex": invite_key.hex(),
+        "key_hash": hashlib.sha256(invite_key).hexdigest(),
+        "node_id": node_id,
+        "name": claims["name"],
+        "created_ts": now,
+        "expires_ts": claims["exp"],
+        "uses": 0,
+        "max_uses": 20,
+        "revoked": False,
+    }
+    if own:
+        save_state(state)
+    return code, link, state["invites"][invite_id]
+
+
+def _extract_token(text):
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith(DEEPLINK_SCHEME):
+        # nocturne://friend?c=XXXX  (возможны &другие параметры)
+        q = raw.split("?", 1)[1] if "?" in raw else ""
+        for part in q.split("&"):
+            if part.startswith("c="):
+                return part[2:]
+        return ""
+    if CODE_PREFIX in raw:
+        raw = raw.split(CODE_PREFIX, 1)[1]
+    return raw.strip()
+
+
+def parse_invite(text, now=None):
+    """Расшифровывает и проверяет целостность кода.
+
+    Возвращает dict с claims и key bytes; бросает ValueError с понятным кодом:
+    bad_format / bad_encoding / bad_signature / expired.
+    """
+    token = _extract_token(text)
+    if not token:
+        raise ValueError("bad_format")
+    try:
+        payload = json.loads(_b64d(token).decode("utf-8"))
+        claims = payload["c"]
+        key = bytes.fromhex(payload["k"])
+        sig = str(payload["s"])
+    except Exception:
+        raise ValueError("bad_encoding")
+    expected = _hmac_hex(key, _canonical(claims))
+    if not hmac.compare_digest(expected, sig):
+        raise ValueError("bad_signature")
+    now = int(time.time()) if now is None else int(now)
+    if int(claims.get("exp") or 0) < now:
+        raise ValueError("expired")
+    return {"claims": claims, "key": key, "invite_id": claims.get("iid")}
+
+
+def invite_summary(text):
+    """Безопасное краткое описание кода для UI (или None при ошибке)."""
+    try:
+        parsed = parse_invite(text)
+        c = parsed["claims"]
+        return {"name": c.get("name"), "node_id": c.get("inv"),
+                "addresses": c.get("addr") or [], "expires_ts": c.get("exp"),
+                "invite_id": parsed["invite_id"]}
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Заявки: создание (отправитель) и приём (получатель)
+# ---------------------------------------------------------------------------
+
+def _request_core(invite_id, to_node, from_node, name, message, addresses, ts):
+    return {
+        "rid": None,  # заполняется ниже после вычисления
+        "iid": invite_id,
+        "to": to_node,
+        "frm": from_node,
+        "name": str(name or "")[:60],
+        "msg": str(message or "")[:240],
+        "addr": list(addresses or []),
+        "ts": int(ts),
+    }
+
+
+def build_request_envelope(code, from_name=None, message="", addresses=None,
+                           avatar=None, frame=None, now=None):
+    """Формирует подписанную заявку для отправки пригласившему."""
+    parsed = parse_invite(code, now=now)
+    claims, key = parsed["claims"], parsed["key"]
+    now = int(time.time()) if now is None else int(now)
+    from_node, _ = load_or_create_identity()
+    invite_id = claims["iid"]
+    rid = "freq_" + hashlib.sha256(
+        (invite_id + "|" + from_node).encode("utf-8")).hexdigest()[:16]
+    core = _request_core(invite_id, claims["inv"], from_node,
+                         from_name or _display_name(), message,
+                         addresses or [], now)
+    core["rid"] = rid
+    core["avatar"] = avatar
+    core["frame"] = frame or "none"
+    auth = _hmac_hex(key, _canonical({k: core[k] for k in
+                                      ("rid", "iid", "to", "frm", "name",
+                                       "msg", "addr", "ts")}))
+    envelope = dict(core)
+    envelope["kind"] = FRIEND_REQUEST_KIND
+    envelope["v"] = PROTOCOL_VERSION
+    envelope["auth"] = auth
+    return envelope
+
+
+def create_outgoing_request(state, code, message="", addresses=None,
+                            avatar=None, frame=None, now=None):
+    """Сохраняет исходящую заявку и возвращает подписанный envelope."""
+    env = build_request_envelope(code, message=message, addresses=addresses,
+                                 avatar=avatar, frame=frame, now=now)
+    rid = env["rid"]
+    state["requests"][rid] = {
+        "request_id": rid,
+        "dir": "out",
+        "invite_id": env["iid"],
+        "from_node": env["frm"],
+        "to_node": env["to"],
+        "name": env["name"],
+        "message": env["msg"],
+        "addr": env.get("addr") or [],
+        "avatar": env.get("avatar"),
+        "frame": env.get("frame"),
+        "state": "pending",
+        "ts": env["ts"],
+        "updated_ts": env["ts"],
+        "envelope": env,
+    }
+    return env
+
+
+def _invite_key(state, invite_id):
+    rec = state.get("invites", {}).get(invite_id)
+    if not rec or rec.get("revoked"):
+        return None, None
+    if int(rec.get("expires_ts") or 0) < int(time.time()):
+        return None, rec
+    try:
+        return bytes.fromhex(rec.get("key_hex") or ""), rec
+    except Exception:
+        return None, rec
+
+
+def ingest_request(state, envelope, now=None):
+    """Проверяет и кладёт входящую заявку. Идемпотентно по request_id.
+
+    Никогда не бросает: возвращает {"ok": bool, "error"?: ..., "request"?: ...}.
+    """
+    now = int(time.time()) if now is None else int(now)
+    if not isinstance(envelope, dict):
+        return {"ok": False, "error": "bad_envelope"}
+    if envelope.get("kind") != FRIEND_REQUEST_KIND:
+        return {"ok": False, "error": "bad_kind"}
+    rid = str(envelope.get("rid") or "")
+    iid = str(envelope.get("iid") or "")
+    frm = str(envelope.get("frm") or "")
+    if not rid or not iid or not frm:
+        return {"ok": False, "error": "bad_fields"}
+    if rid in state.get("seen", []):
+        existing = state["requests"].get(rid)
+        return {"ok": True, "duplicate": True, "request": existing}
+    key, invite_rec = _invite_key(state, iid)
+    if key is None:
+        return {"ok": False, "error": "invite_invalid_or_expired"}
+    core = {k: envelope.get(k) for k in
+            ("rid", "iid", "to", "frm", "name", "msg", "addr", "ts")}
+    expected = _hmac_hex(key, _canonical(core))
+    if not hmac.compare_digest(expected, str(envelope.get("auth") or "")):
+        return {"ok": False, "error": "bad_auth"}
+    # Реигра: фиксируем rid до сохранения.
+    state.setdefault("seen", []).append(rid)
+    if len(state["seen"]) > 2000:
+        state["seen"] = state["seen"][-2000:]
+    req = {
+        "request_id": rid,
+        "dir": "in",
+        "invite_id": iid,
+        "from_node": frm,
+        "to_node": envelope.get("to"),
+        "name": str(envelope.get("name") or frm)[:60],
+        "message": str(envelope.get("msg") or "")[:240],
+        "addr": envelope.get("addr") or [],
+        "avatar": envelope.get("avatar"),
+        "frame": envelope.get("frame") or "none",
+        "state": "pending",
+        "ts": int(envelope.get("ts") or now),
+        "updated_ts": now,
+        "envelope": envelope,
+    }
+    state["requests"][rid] = req
+    if invite_rec is not None:
+        invite_rec["uses"] = int(invite_rec.get("uses") or 0) + 1
+    return {"ok": True, "request": req}
+
+
+def list_requests(state, direction=None, status=None):
+    out = list(state.get("requests", {}).values())
+    if direction:
+        out = [r for r in out if r.get("dir") == direction]
+    if status:
+        out = [r for r in out if r.get("state") == status]
+    out.sort(key=lambda r: r.get("updated_ts") or r.get("ts") or 0, reverse=True)
+    return out
+
+
+def pending_incoming_count(state):
+    return len([r for r in list_requests(state, "in", "pending")])
+
+
+def _store_friend_extra(fid, **extra):
+    try:
+        pr = store.load_profile()
+        friends = pr.setdefault("friends", [])
+        for f in friends:
+            if str(f.get("id")) == str(fid):
+                f.update(extra)
+                break
+        else:
+            base = {"id": fid, "name": extra.pop("name", fid),
+                    "confirmed": True, "token": "", "device": fid}
+            base.update(extra)
+            friends.append(base)
+        store.save_profile(pr)
+    except Exception:
+        pass
+
+
+def accept_request(state, request_id, now=None):
+    """Принимает входящую заявку: создаёт подтверждённого друга в profile.json."""
+    req = state.get("requests", {}).get(request_id)
+    if req is None or req.get("dir") != "in":
+        return {"ok": False, "error": "not_found"}
+    if req.get("state") == "accepted":
+        return {"ok": True, "request": req, "duplicate": True}
+    fid = str(req.get("from_node") or request_id)
+    secret = os.urandom(24).hex()
+    try:
+        store.upsert_friend(
+            fid, name=req.get("name") or fid, confirmed=True, token=secret,
+            device=fid, state="online", note="Друг Nocturne")
+    except Exception:
+        pass
+    _store_friend_extra(fid, node_id=fid,
+                        avatar=req.get("avatar"), frame=req.get("frame") or "none",
+                        accepted_ts=int(time.time()))
+    req["state"] = "accepted"
+    req["friend_id"] = fid
+    req["updated_ts"] = int(time.time()) if now is None else int(now)
+    # Готовим ответ для отправителя (store-and-forward через outbox/транспорт).
+    req["accept_envelope"] = {
+        "kind": FRIEND_ACCEPT_KIND,
+        "rid": req["request_id"],
+        "iid": req.get("invite_id"),
+        "to": fid,
+        "friend_id": fid,
+        "secret": secret,
+        "ts": req["updated_ts"],
+    }
+    state.setdefault("outbox", []).append(req["accept_envelope"])
+    return {"ok": True, "request": req}
+
+
+def reject_request(state, request_id, now=None):
+    req = state.get("requests", {}).get(request_id)
+    if req is None:
+        return {"ok": False, "error": "not_found"}
+    req["state"] = "rejected"
+    req["updated_ts"] = int(time.time()) if now is None else int(now)
+    req["reject_envelope"] = {
+        "kind": FRIEND_REJECT_KIND, "rid": req["request_id"],
+        "iid": req.get("invite_id"), "to": req.get("from_node"),
+        "ts": req["updated_ts"],
+    }
+    state.setdefault("outbox", []).append(req["reject_envelope"])
+    return {"ok": True, "request": req}
+
+
+# ---------------------------------------------------------------------------
+# Presence
+# ---------------------------------------------------------------------------
+
+def apply_presence(state, records, now=None):
+    """Применяет presence-записи (last-ts-wins)."""
+    now = int(time.time()) if now is None else int(now)
+    changed = 0
+    for rec in records or []:
+        if not isinstance(rec, dict):
+            continue
+        node = str(rec.get("node") or rec.get("node_id") or "")
+        if not node:
+            continue
+        ts = int(rec.get("ts") or 0)
+        old = state.get("presence", {}).get(node) or {}
+        if ts >= int(old.get("ts") or 0):
+            state.setdefault("presence", {})[node] = {
+                "node": node,
+                "state": str(rec.get("state") or "online")[:20],
+                "note": str(rec.get("note") or "")[:120],
+                "name": str(rec.get("name") or "")[:60],
+                "avatar": rec.get("avatar"),
+                "frame": rec.get("frame") or "none",
+                "ts": ts or now,
+            }
+            changed += 1
+    return changed
+
+
+def presence_view(state, node_id, now=None):
+    """Возвращает state/note с учётом TTL (свежий online → иначе offline)."""
+    now = int(time.time()) if now is None else int(now)
+    rec = (state.get("presence") or {}).get(node_id)
+    if not rec:
+        return {"state": "offline", "note": "Не в сети"}
+    age = now - int(rec.get("ts") or 0)
+    if age > PRESENCE_TTL_SEC and rec.get("state") != "offline":
+        return {"state": "offline", "note": "Давно не в сети",
+                "name": rec.get("name"), "avatar": rec.get("avatar"),
+                "frame": rec.get("frame")}
+    return rec
+
+
+# ---------------------------------------------------------------------------
+# Пакет для синхронизации между устройствами/пирами
+# ---------------------------------------------------------------------------
+
+def build_friends_packet(state, now=None):
+    now = int(time.time()) if now is None else int(now)
+    node_id, _ = load_or_create_identity(state)
+    try:
+        pr = store.load_profile()
+        name = store.profile_display_name()
+        avatar = pr.get("avatar")
+        frame = pr.get("frame") or "none"
+        status = str(pr.get("status") or "В сети")
+    except Exception:
+        name, avatar, frame, status = "Nocturne", None, "none", "В сети"
+    return {
+        "kind": FRIENDS_PACKET_KIND,
+        "v": PROTOCOL_VERSION,
+        "from": node_id,
+        "ts": now,
+        "presence": [{
+            "node": node_id, "state": "online", "note": status,
+            "name": name, "avatar": avatar, "frame": frame, "ts": now,
+        }],
+        "requests": [r.get("envelope") for r in list_requests(state, "out", "pending")
+                     if r.get("envelope")],
+        "outbox": list(state.get("outbox") or [])[-50:],
+    }
+
+
+def ingest_friends_packet(state, packet, now=None):
+    """Применяет входящий friends-пакет. Возвращает счётчики.
+
+    Удалённый пакет НИКОГДА не подтверждает дружбу напрямую: подтверждение —
+    локальное действие accept_request (или корректный accept-конверт на мою
+    исходящую заявку).
+    """
+    now = int(time.time()) if now is None else int(now)
+    if not isinstance(packet, dict) or packet.get("kind") != FRIENDS_PACKET_KIND:
+        return {"ok": False, "error": "bad_kind"}
+    result = {"ok": True, "requests": 0, "presence": 0, "accepted": 0}
+    result["presence"] = apply_presence(state, packet.get("presence"), now)
+    for env in packet.get("requests") or []:
+        r = ingest_request(state, env, now=now)
+        if r.get("ok") and not r.get("duplicate"):
+            result["requests"] += 1
+    for env in packet.get("outbox") or []:
+        if not isinstance(env, dict):
+            continue
+        if env.get("kind") == FRIEND_ACCEPT_KIND:
+            rid = env.get("rid")
+            req = state.get("requests", {}).get(rid)
+            if req and req.get("dir") == "out" and req.get("state") == "pending":
+                req["state"] = "accepted"
+                req["friend_id"] = env.get("friend_id")
+                req["updated_ts"] = now
+                result["accepted"] += 1
+    return result

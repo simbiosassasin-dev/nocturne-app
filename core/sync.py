@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import feed, paths, store
+from . import feed, friends, paths, store
 
 DEFAULT_PORT = 8750
 DISCOVER_PORT = 8751
@@ -102,6 +102,18 @@ def local_ip():
             return "127.0.0.1"
     finally:
         s.close()
+
+
+def deliver_friend_request(base_url, envelope, timeout=8):
+    """Отправляет подписанную заявку на узел пригласившего (без device-токена:
+    авторизация — HMAC приглашения). Возвращает dict ответа сервера."""
+    url = str(base_url or "").rstrip("/") + "/friend/request"
+    body = json.dumps({"envelope": envelope}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=body, method="POST",
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
 class SyncServer:
@@ -214,6 +226,21 @@ class SyncServer:
                     return self._send(200, {"ok": True, "token": tok,
                                             "device": server.cfg.get("device_name"),
                                             "peer_friend_id": feed.my_peer_id()})
+                if path == "/friend/request":
+                    # Открытый (как /pair) маршрут доставки заявки: подлинность
+                    # проверяется HMAC подписи приглашения внутри friends.
+                    envelope = data.get("envelope")
+                    if not isinstance(envelope, dict):
+                        envelope = data if isinstance(data, dict) else None
+                    try:
+                        ledger = friends.load_state()
+                        res = friends.ingest_request(ledger, envelope)
+                        if res.get("ok"):
+                            friends.save_state(ledger)
+                        return self._send(200 if res.get("ok") else 400, res)
+                    except Exception as exc:
+                        return self._send(400, {"ok": False, "error": "bad_request",
+                                                "detail": str(exc)[:120]})
                 if not self._authorized():
                     return self._send(401, {"error": "not paired"})
                 if path == "/push":

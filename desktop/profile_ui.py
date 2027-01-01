@@ -14,15 +14,16 @@ from PySide6.QtCore import (QEasingCurve, QParallelAnimationGroup,
                             Signal)
 from PySide6.QtGui import (QColor, QIcon, QLinearGradient, QPainter, QPainterPath,
                            QPen, QPixmap)
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-                               QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox,
+                               QFileDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMenu,
                                QPushButton, QScrollArea, QSlider, QTextEdit,
                                QVBoxLayout, QWidget)
 
 from core import assets_registry as ar
+from core import friends as friends_mod
 from core import layout as bp
-from core import player, store
+from core import player, store, sync as sync_mod
 from desktop import anim
 from desktop.avatar_ui import Avatar, FRAMES
 from desktop.contacts import FRIENDS, friend_avatar, friend_display, friend_note
@@ -334,6 +335,210 @@ class GroupDialog(QDialog):
 
 # --- Профиль ---
 
+class FriendsHubDialog(QDialog):
+    """Инвайт-код/QR, добавление друга по коду и входящие заявки (Этап 12)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Друзья Nocturne · приглашения")
+        self.setMinimumWidth(520)
+        self._code = ""
+        self._qr_label = None
+
+        root = QVBoxLayout(self)
+        root.setSpacing(10)
+
+        root.addWidget(label("МОЙ КОД ПРИГЛАШЕНИЯ", "gold"))
+        self.code_view = QTextEdit()
+        self.code_view.setReadOnly(True)
+        self.code_view.setFixedHeight(64)
+        root.addWidget(self.code_view)
+
+        row = QHBoxLayout()
+        btn_copy = QPushButton("Скопировать код")
+        btn_copy.setObjectName("chip")
+        btn_copy.clicked.connect(self.copy_code)
+        row.addWidget(btn_copy)
+        self.btn_qr = QPushButton("Показать QR")
+        self.btn_qr.setObjectName("chip")
+        self.btn_qr.setCheckable(True)
+        self.btn_qr.toggled.connect(self.toggle_qr)
+        row.addWidget(self.btn_qr)
+        row.addStretch(1)
+        root.addLayout(row)
+
+        self.qr_label = QLabel()
+        self.qr_label.setAlignment(Qt.AlignCenter)
+        self.qr_label.hide()
+        root.addWidget(self.qr_label)
+
+        root.addWidget(label("ДОБАВИТЬ ДРУГА ПО КОДУ / ССЫЛКЕ", "gold"))
+        self.code_input = QLineEdit()
+        self.code_input.setPlaceholderText("NOCTURNE-FRIEND-… или nocturne://friend?c=…")
+        root.addWidget(self.code_input)
+        send_row = QHBoxLayout()
+        btn_send = QPushButton("Отправить заявку")
+        btn_send.setObjectName("primary")
+        btn_send.clicked.connect(self.send_request)
+        send_row.addWidget(btn_send)
+        self.status_lbl = label("", "muted", True)
+        send_row.addWidget(self.status_lbl, 1)
+        root.addLayout(send_row)
+
+        root.addWidget(label("ВХОДЯЩИЕ ЗАЯВКИ", "gold"))
+        self.requests_box = QVBoxLayout()
+        self.requests_box.setSpacing(6)
+        req_host = QWidget()
+        req_host.setLayout(self.requests_box)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setMinimumHeight(150)
+        scroll.setWidget(req_host)
+        root.addWidget(scroll, 1)
+
+        close_row = QHBoxLayout()
+        close_row.addStretch(1)
+        btn_close = QPushButton("Закрыть")
+        btn_close.clicked.connect(self.accept)
+        close_row.addWidget(btn_close)
+        root.addLayout(close_row)
+
+        self._ensure_code()
+        self.refresh_requests()
+
+    # --- код / QR ---
+
+    def _addresses(self):
+        try:
+            cfg = sync_mod.load_config()
+            port = int(cfg.get("port") or sync_mod.DEFAULT_PORT)
+            return [f"http://{sync_mod.local_ip()}:{port}"]
+        except Exception:
+            return []
+
+    def _ensure_code(self):
+        if not self._code:
+            st = friends_mod.load_state()
+            code, _link, _inv = friends_mod.create_invite(st, addresses=self._addresses())
+            friends_mod.save_state(st)
+            self._code = code
+        self.code_view.setPlainText(self._code)
+
+    def copy_code(self):
+        QApplication.clipboard().setText(self._code)
+        self.status_lbl.setText("Код скопирован")
+
+    def toggle_qr(self, on):
+        if on:
+            try:
+                import io
+                import qrcode
+                qr = qrcode.QRCode(border=2, box_size=6)
+                qr.add_data(self._code)
+                qr.make(fit=True)
+                img = qr.make_image(fill_color=(20, 12, 16), back_color="white")
+                buf = io.BytesIO()
+                img.save(buf, format="PNG")
+                pm = QPixmap()
+                pm.loadFromData(buf.getvalue(), "PNG")
+                self.qr_label.setPixmap(pm.scaled(220, 220, Qt.KeepAspectRatio,
+                                                  Qt.SmoothTransformation))
+                self.qr_label.show()
+                self.btn_qr.setText("Скрыть QR")
+            except Exception:
+                self.qr_label.setText("QR недоступен (нет библиотеки qrcode)")
+                self.qr_label.show()
+        else:
+            self.qr_label.hide()
+            self.btn_qr.setText("Показать QR")
+
+    # --- отправка ---
+
+    def send_request(self):
+        code = self.code_input.text().strip()
+        summary = friends_mod.invite_summary(code)
+        if not summary:
+            self.status_lbl.setText("Неверный код приглашения")
+            return
+        try:
+            st = friends_mod.load_state()
+            env = friends_mod.create_outgoing_request(
+                st, code, message="Хочу добавить тебя в друзья Nocturne")
+            friends_mod.save_state(st)
+            self.code_input.clear()
+            self.status_lbl.setText("Заявка создана, отправляю…")
+        except Exception as exc:
+            self.status_lbl.setText("Ошибка: " + str(exc)[:100])
+            return
+
+        def deliver():
+            for base in (summary.get("addresses") or []):
+                try:
+                    sync_mod.deliver_friend_request(base, env, timeout=6)
+                    return
+                except Exception:
+                    continue
+
+        import threading
+        threading.Thread(target=deliver, daemon=True).start()
+
+    # --- входящие ---
+
+    def _clear_layout(self, lay):
+        while lay.count():
+            it = lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+
+    def refresh_requests(self):
+        self._clear_layout(self.requests_box)
+        try:
+            st = friends_mod.load_state()
+            reqs = friends_mod.list_requests(st, "in", "pending")
+        except Exception:
+            reqs = []
+        if not reqs:
+            self.requests_box.addWidget(label("Входящих заявок пока нет", "muted", True))
+            self.requests_box.addStretch(1)
+            return
+        for r in reqs[:30]:
+            rid = r["request_id"]
+            row = QFrame()
+            h = QHBoxLayout(row)
+            h.setContentsMargins(8, 6, 8, 6)
+            info = QVBoxLayout()
+            info.setSpacing(1)
+            info.addWidget(label(r.get("name") or rid, "title"))
+            info.addWidget(label(str(r.get("message") or "Хочет добавить тебя в друзья")[:120],
+                                 "muted", True))
+            h.addLayout(info, 1)
+            b_ok = QPushButton("Принять")
+            b_ok.setObjectName("chip")
+            b_ok.clicked.connect(lambda _=False, x=rid: self._accept(x))
+            b_no = QPushButton("Отклонить")
+            b_no.setObjectName("chip")
+            b_no.clicked.connect(lambda _=False, x=rid: self._reject(x))
+            h.addWidget(b_ok)
+            h.addWidget(b_no)
+            self.requests_box.addWidget(row)
+        self.requests_box.addStretch(1)
+
+    def _accept(self, rid):
+        st = friends_mod.load_state()
+        friends_mod.accept_request(st, rid)
+        friends_mod.save_state(st)
+        self.refresh_requests()
+        self.status_lbl.setText("Друг добавлен")
+
+    def _reject(self, rid):
+        st = friends_mod.load_state()
+        friends_mod.reject_request(st, rid)
+        friends_mod.save_state(st)
+        self.refresh_requests()
+
+
 class ProfilePage(BasePage):
     title = "Профиль"
 
@@ -527,10 +732,15 @@ class ProfilePage(BasePage):
         fh.addWidget(self._friends_icon())
         fh.addWidget(label("ДРУЗЬЯ", "gold"))
         fh.addStretch(1)
+        self.btn_invite_friends = QPushButton("✦ Пригласить")
+        self.btn_invite_friends.setObjectName("chip")
+        self.btn_invite_friends.setToolTip("Код приглашения, QR и заявки в друзья")
+        self.btn_invite_friends.clicked.connect(self.open_friends_hub)
+        fh.addWidget(self.btn_invite_friends)
         fl.addLayout(fh)
         for sec, state in (("ОНЛАЙН", "online"), ("В ИГРЕ", "game"),
                            ("ОФЛАЙН", "offline")):
-            members = [f for f in FRIENDS if f["state"] == state]
+            members = [f for f in self._friend_rows() if f["state"] == state]
             if not members:
                 continue                  # пустая категория не показывается
             fl.addWidget(label(sec, "muted"))
@@ -626,6 +836,37 @@ class ProfilePage(BasePage):
         центр дважды), и возвращается при закрытии панели."""
         self._col_visible = bool(on)
         self._apply_col_visibility()
+
+    def _friend_rows(self):
+        """Статические встроенные контакты + принятые друзья из profile.json."""
+        rows = [dict(f) for f in FRIENDS]
+        known = {str(f.get("id")) for f in rows}
+        try:
+            for f in store.load_friends():
+                fid = str(f.get("id") or "")
+                if not fid or fid in known:
+                    continue
+                known.add(fid)
+                rows.append({
+                    "id": fid,
+                    "name": f.get("name") or fid,
+                    "state": f.get("state") or "online",
+                    "note": f.get("note") or "Друг Nocturne",
+                })
+        except Exception:
+            pass
+        return rows
+
+    def open_friends_hub(self):
+        dlg = FriendsHubDialog(self.window() or self)
+        dlg.exec()
+        # после возможного принятия заявок обновляем карточку/окно
+        try:
+            win = self.window()
+            if hasattr(win, "reload_all"):
+                win.reload_all()
+        except Exception:
+            pass
 
     def _friends_icon(self):
         """Векторная иконка раздела «Друзья» в заголовке колонки."""

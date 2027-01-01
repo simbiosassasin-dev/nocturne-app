@@ -79,6 +79,7 @@ WEB_CACHE = p("web_cache")
 FEED = p("feed.json")                    # истории (24ч), посты ленты круга, реакции/комментарии
 FEED_MEDIA = p("feed_media")             # свои медиафайлы историй и постов ленты
 FEED_CACHE = p("feed_cache")             # входящие медиа от друзей (жёсткий лимит 500 МБ, LRU)
+FRIENDS_LEDGER = p("friends.json")       # Этап 12: инвайты, заявки в друзья, presence
 
 # Совместимость со старой схемой /tmp/omusic-*
 LEGACY_OMUSIC = os.path.join(os.path.expanduser("~"), ".local", "share", "omusic")

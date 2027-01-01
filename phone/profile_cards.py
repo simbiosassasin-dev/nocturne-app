@@ -52,6 +52,9 @@ def friend_name(fid, profile=None):
     for c in CONTACTS:
         if c["id"] == fid:
             return str(c.get("name") or fid)
+    extra = store.friend_by_id(fid)
+    if extra and extra.get("name"):
+        return str(extra["name"])
     return str(fid)
 
 
@@ -62,13 +65,35 @@ def friend_note(fid, profile=None):
     for c in CONTACTS:
         if c["id"] == fid:
             return str(c.get("note") or "")
+    extra = store.friend_by_id(fid)
+    if extra:
+        if not extra.get("confirmed", True):
+            return "Заявка отправлена"
+        state = str(extra.get("state") or "online")
+        return {"online": "В сети", "game": "В игре",
+                "offline": "Не в сети"}.get(state, str(extra.get("note") or "Друг Nocturne"))
     return ""
 
 
 def contacts(profile=None):
-    """Список контактов для карточки «Друзья» [(id, имя, подпись)]."""
-    return [(c["id"], friend_name(c["id"], profile), friend_note(c["id"], profile))
-            for c in CONTACTS]
+    """Список контактов для карточки «Друзья» [(id, имя, подпись)].
+
+    Статические встроенные контакты + реальные друзья, принятые по коду
+    приглашения (хранятся в profile.json → friends).
+    """
+    out = [(c["id"], friend_name(c["id"], profile), friend_note(c["id"], profile))
+           for c in CONTACTS]
+    known = {fid for fid, _n, _note in out}
+    try:
+        for f in store.load_friends(profile):
+            fid = str(f.get("id") or "")
+            if not fid or fid in known:
+                continue
+            known.add(fid)
+            out.append((fid, friend_name(fid, profile), friend_note(fid, profile)))
+    except Exception:
+        pass
+    return out
 
 
 # --- «Моя музыка» (Этап 6/7) ---

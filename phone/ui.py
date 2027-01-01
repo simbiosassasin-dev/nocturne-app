@@ -15,8 +15,9 @@ import time
 import flet as ft
 
 from core import (assets_registry as ar, emoji as emoji_core, feed,
-                  layout as layout_mod, paths, player, search as search_mod,
-                  seasons, store, sync as sync_mod, themes)
+                  friends as friends_mod, layout as layout_mod, paths, player,
+                  search as search_mod, seasons, store, sync as sync_mod,
+                  themes)
 
 try:
     from audio import FletAudioBackend
@@ -249,6 +250,11 @@ class NocturneApp:
         self._expanded_card = None      # раскрытие карточки в мобильной ленте
         self.group_form_open = False    # форма создания группы
         self.music_add_open = False    # форма добавления аудио в «Мою музыку»
+        self.friends_hub_open = False  # Этап 12: инвайт/заявки в карточке Друзья
+        self.friend_code_draft = ""
+        self._friend_code_cache = None
+        self._friend_qr_png = None
+        self._friend_qr_shown = False
         self.group_view = None          # открытая группа (блог) или None
         self.group_name_draft = ""
         self.group_desc_draft = ""
@@ -2716,12 +2722,205 @@ class NocturneApp:
         body = ft.Column(rows, spacing=7) if rows else \
             self._inline_empty("☎", "Контактов пока нет")
         actions = []
+        pending_n = 0
+        try:
+            pending_n = friends_mod.pending_incoming_count(friends_mod.load_state())
+        except Exception:
+            pending_n = 0
+        actions.append(self._icon_btn(
+            ft.Icons.QR_CODE_2, self._friend_toggle_hub, tone="gold",
+            size=34, icon_size=17, radius=10, tooltip="Пригласить друга по коду"))
+        actions.append(self._icon_btn(
+            ft.Icons.MAIL_OUTLINE if not pending_n else ft.Icons.MARK_EMAIL_UNREAD,
+            self._friend_toggle_hub, tone="gold" if pending_n else "plain",
+            size=34, icon_size=17, radius=10,
+            tooltip=f"Заявки в друзья ({pending_n})"))
         if len(items) > 1:
             actions.append(self._expand_btn("friends", len(items), "все друзья"))
-        return self._card(ft.Column([
+        children = [
             self._card_head(ft.Icons.PERSON_ADD, "Друзья", len(items), actions),
             body,
-        ], spacing=9), pad=13)
+        ]
+        if getattr(self, "friends_hub_open", False):
+            children.append(self._friends_hub_panel())
+        return self._card(ft.Column(children, spacing=9), pad=13)
+
+    # --- Этап 12: инвайт-коды и заявки в друзья (Flet) ---
+
+    def _friend_toggle_hub(self, e=None):
+        self.friends_hub_open = not getattr(self, "friends_hub_open", False)
+        self._friend_qr_shown = False
+        self.request_redraw(force=True)
+
+    def _friend_invite_code(self):
+        if not self._friend_code_cache:
+            addrs = []
+            try:
+                cfg = sync_mod.load_config()
+                port = int(cfg.get("port") or sync_mod.DEFAULT_PORT)
+                addrs = [f"http://{sync_mod.local_ip()}:{port}"]
+            except Exception:
+                addrs = []
+            st = friends_mod.load_state()
+            code, _link, _inv = friends_mod.create_invite(st, addresses=addrs)
+            friends_mod.save_state(st)
+            self._friend_code_cache = code
+        return self._friend_code_cache
+
+    def _friend_qr_bytes(self):
+        if self._friend_qr_png is None:
+            import io
+            import qrcode
+            qr = qrcode.QRCode(border=2, box_size=8)
+            qr.add_data(self._friend_invite_code())
+            qr.make(fit=True)
+            img = qr.make_image(fill_color=(20, 12, 16), back_color="white")
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            self._friend_qr_png = buf.getvalue()
+        return self._friend_qr_png
+
+    async def _copy_text(self, text):
+        try:
+            clip = self._clipboard_service()
+            await clip.set(str(text or ""))
+            self.toast("Скопировано")
+        except Exception:
+            self.toast("Не удалось скопировать — выделите код вручную")
+
+    def _friend_copy_code(self, e=None):
+        try:
+            self.page.run_task(self._copy_text, self._friend_invite_code())
+        except Exception:
+            self.toast("Код: " + self._friend_invite_code()[:24] + "…")
+
+    def _friend_toggle_qr(self, e=None):
+        self._friend_qr_shown = not getattr(self, "_friend_qr_shown", False)
+        self.request_redraw(force=True)
+
+    def _friend_on_code_change(self, e):
+        self.friend_code_draft = str(getattr(e.control, "value", "") or "")
+
+    def _friend_send_request(self, e=None):
+        code = (self.friend_code_draft or "").strip()
+        summary = friends_mod.invite_summary(code)
+        if not summary:
+            self.toast("Неверный код приглашения")
+            return
+        try:
+            st = friends_mod.load_state()
+            avatar = None
+            try:
+                pr = store.load_profile()
+                avatar, frame = pr.get("avatar"), pr.get("frame") or "none"
+            except Exception:
+                frame = "none"
+            env = friends_mod.create_outgoing_request(
+                st, code, message="Хочу добавить тебя в друзья Nocturne",
+                avatar=avatar, frame=frame)
+            friends_mod.save_state(st)
+            self.friend_code_draft = ""
+            self.toast("Заявка создана — отправляю…")
+
+            def deliver():
+                for base in (summary.get("addresses") or []):
+                    try:
+                        sync_mod.deliver_friend_request(base, env, timeout=6)
+                        return
+                    except Exception:
+                        continue
+
+            import threading
+            threading.Thread(target=deliver, daemon=True).start()
+            self.request_redraw(force=True)
+        except Exception as exc:
+            self.toast("Не удалось создать заявку: " + str(exc)[:80])
+
+    def _friend_accept(self, rid, e=None):
+        try:
+            st = friends_mod.load_state()
+            res = friends_mod.accept_request(st, rid)
+            friends_mod.save_state(st)
+            self.toast("Заявка принята — друг добавлен")
+        except Exception as exc:
+            self.toast("Ошибка принятия: " + str(exc)[:80])
+        self.request_redraw(force=True)
+
+    def _friend_reject(self, rid, e=None):
+        try:
+            st = friends_mod.load_state()
+            friends_mod.reject_request(st, rid)
+            friends_mod.save_state(st)
+            self.toast("Заявка отклонена")
+        except Exception:
+            pass
+        self.request_redraw(force=True)
+
+    def _friends_hub_panel(self):
+        t = self._colors()
+        code = self._friend_invite_code()
+        incoming = []
+        try:
+            st = friends_mod.load_state()
+            incoming = friends_mod.list_requests(st, "in", "pending")
+        except Exception:
+            st = {}
+        blocks = [
+            ft.Container(
+                content=ft.Column([
+                    ft.Text("Мой код приглашения", size=11, weight=ft.FontWeight.W_700,
+                            color=t["gold"]),
+                    ft.Text(code, size=8, selectable=True, color=t["bone"],
+                            max_lines=4, overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Row([
+                        self._btn("Скопировать", self._friend_copy_code, tone="gold",
+                                  height=30, text_size=10, radius=8),
+                        self._btn("QR-код", self._friend_toggle_qr, tone="plain",
+                                  height=30, text_size=10, radius=8),
+                    ], spacing=6, wrap=True),
+                    (ft.Image(src=self._friend_qr_bytes(), width=176, height=176,
+                              border_radius=10)
+                     if getattr(self, "_friend_qr_shown", False) else ft.Container(height=0)),
+                ], spacing=6),
+                padding=10, border_radius=12,
+                bgcolor=hexrgba(t["panel2"], 0.6),
+                border=ft.Border.all(1, hexrgba(t["gold"], 0.22)),
+            ),
+            ft.Text("Добавить друга по коду / ссылке", size=11,
+                    weight=ft.FontWeight.W_700, color=t["gold"]),
+            self._input(value=self.friend_code_draft,
+                        placeholder="NOCTURNE-FRIEND-… или nocturne://friend?c=…",
+                        on_change=self._friend_on_code_change, height=40, text_size=10),
+            self._btn("Отправить заявку", self._friend_send_request, tone="primary",
+                      height=36, text_size=11),
+        ]
+        if incoming:
+            blocks.append(ft.Text(f"Входящие заявки ({len(incoming)})", size=11,
+                                  weight=ft.FontWeight.W_700, color=t["gold"]))
+            for r in incoming[:10]:
+                rid = r["request_id"]
+                blocks.append(ft.Container(
+                    content=ft.Row([
+                        ft.Column([
+                            ft.Text(r.get("name") or rid, size=12,
+                                    weight=ft.FontWeight.W_600, color=t["bone"],
+                                    max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                            ft.Text(str(r.get("message") or "Хочет добавить тебя в друзья")[:80],
+                                    size=10, color=t["ash"], max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS),
+                        ], spacing=1, expand=True),
+                        self._btn("Принять", lambda e, x=rid: self._friend_accept(x),
+                                  tone="gold", height=30, text_size=10, radius=8),
+                        self._btn("Отклонить", lambda e, x=rid: self._friend_reject(x),
+                                  tone="plain", height=30, text_size=10, radius=8),
+                    ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    padding=8, border_radius=10,
+                    bgcolor=hexrgba(t["panel2"], 0.5),
+                    border=ft.Border.all(1, hexrgba(t["gold"], 0.16)),
+                ))
+        else:
+            blocks.append(self._muted("Входящих заявок пока нет", size=10))
+        return ft.Container(content=ft.Column(blocks, spacing=8), padding=2)
 
     def _card_music(self):
         """Карточка «Моя музыка»: добавление аудио и запуск (Этап 6/7)."""
