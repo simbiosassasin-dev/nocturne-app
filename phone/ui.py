@@ -16,7 +16,7 @@ import uuid
 import flet as ft
 
 from core import (assets_registry as ar, badges as badges_mod,
-                  emoji as emoji_core, feed, friends as friends_mod, guide as guide_mod,
+                  emoji as emoji_core, feed, friends as friends_mod, guide as guide_mod, relay as relay_mod,
                   layout as layout_mod, paths, player, search as search_mod,
                   seasons, store, sync as sync_mod, themes, updater)
 
@@ -353,6 +353,10 @@ class NocturneApp:
         # Регистрируем FilePicker-сервисы до первой отрисовки страницы, чтобы
         # их id уже были известны клиенту и кнопки с action=PickFiles работали.
         self._init_file_pickers()
+        try:
+            self._relay_listener = relay_mod.RelayListener().start()
+        except Exception:
+            self._relay_listener = None
 
         # Постоянный заголовок: обновляется без пересборки поля ввода.
         self.header_rune_text = ft.Text(self.profile_rune, size=24, color=t["gold"])
@@ -3400,12 +3404,18 @@ class NocturneApp:
             self.toast("Заявка создана — отправляю…")
 
             def deliver():
-                for base in (summary.get("addresses") or []):
+                addrs = list(summary.get("addresses") or [])
+                rel_fallback = "relay://" + friends_mod.node_to_short_id(env.get("to"))
+                if rel_fallback not in addrs:
+                    addrs.append(rel_fallback)
+                for base in addrs:
                     try:
                         sync_mod.deliver_friend_request(base, env, timeout=6)
+                        self.toast("✓ Заявка в друзья доставлена!")
                         return
                     except Exception:
                         continue
+                self.toast("✗ Не удалось доставить заявку — проверьте интернет")
 
             import threading
             threading.Thread(target=deliver, daemon=True).start()

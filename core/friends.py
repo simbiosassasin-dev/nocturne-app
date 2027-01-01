@@ -204,7 +204,11 @@ def create_invite(state=None, name=None, addresses=None, ttl=INVITE_TTL_SEC,
     invite_key = os.urandom(16)
     disp_name = str(name or _display_name())[:28]
     exp_ts = now + int(ttl)
-    clean_addrs = [str(a).replace("http://", "").strip() for a in (addresses or []) if str(a).strip()][:2]
+    raw_addrs = [str(a).replace("http://", "").strip() for a in (addresses or []) if str(a).strip()]
+    rel_addr = "relay://" + node_to_short_id(node_id)
+    if rel_addr not in raw_addrs:
+        raw_addrs.append(rel_addr)
+    clean_addrs = raw_addrs[:3]
 
     # Компактная бинарная упаковка: v(1B) + exp(4B) + iid_hex(6B) + key(16B) + len_node + node + len_name + name + addr
     nid_b = node_id.encode("utf-8")[:64]
@@ -272,7 +276,10 @@ def parse_invite(text, now=None):
             disp_name = body[pos:pos + ln_name].decode("utf-8")
             pos += ln_name
             addr_str = body[pos:pos + ln_addr].decode("utf-8")
-            addrs = [("http://" + a if not a.startswith("http") else a) for a in addr_str.split("|") if a]
+            addrs = [
+                ("http://" + a if not a.startswith(("http://", "https://", "relay://")) else a)
+                for a in addr_str.split("|") if a
+            ]
             invite_id = "inv_" + iid_raw.hex()
         except Exception:
             raise ValueError("bad_encoding")
@@ -380,7 +387,7 @@ def create_outgoing_request(state, code, message="", addresses=None,
         "to_node": env["to"],
         "name": target_name,
         "message": env["msg"],
-        "addr": env.get("addr") or [],
+        "addr": (env.get("addr") or ["relay://" + node_to_short_id(env["to"])]),
         "avatar": env.get("avatar"),
         "frame": env.get("frame"),
         "state": "pending",

@@ -701,12 +701,21 @@ class FriendsHubDialog(QDialog):
             return
 
         def deliver():
-            for base in (summary.get("addresses") or []):
+            addrs = list(summary.get("addresses") or [])
+            rel_fallback = "relay://" + friends_mod.node_to_short_id(env.get("to"))
+            if rel_fallback not in addrs:
+                addrs.append(rel_fallback)
+            last_err = ""
+            for base in addrs:
                 try:
                     sync_mod.deliver_friend_request(base, env, timeout=6)
+                    QTimer.singleShot(0, self, lambda: self.status_lbl.setText("✓ Заявка доставлена!"))
                     return
-                except Exception:
+                except Exception as exc:
+                    last_err = str(exc)[:60]
                     continue
+            QTimer.singleShot(0, self, lambda: self.status_lbl.setText(
+                f"✗ Не удалось доставить ({last_err or 'проверьте сеть'})"))
 
         import threading
         threading.Thread(target=deliver, daemon=True).start()
