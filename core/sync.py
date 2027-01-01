@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import feed, friends, paths, store
+from . import feed, friends, paths, relay, store
 
 DEFAULT_PORT = 8750
 DISCOVER_PORT = 8751
@@ -105,9 +105,13 @@ def local_ip():
 
 
 def deliver_friend_request(base_url, envelope, timeout=8):
-    """Отправляет подписанную заявку на узел пригласившего (без device-токена:
-    авторизация — HMAC приглашения). Возвращает dict ответа сервера."""
-    url = str(base_url or "").rstrip("/") + "/friend/request"
+    """Отправляет подписанную заявку на узел пригласившего (LAN HTTP или relay://)."""
+    b = str(base_url or "").strip()
+    if b.startswith("relay://"):
+        sid = b[8:]
+        ok = relay.deliver_request_via_relay(sid, envelope, timeout=timeout)
+        return {"ok": bool(ok), "via": "relay"}
+    url = b.rstrip("/") + "/friend/request"
     body = json.dumps({"envelope": envelope}, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         url, data=body, method="POST",
@@ -198,6 +202,12 @@ def lookup_friend_by_short_id(short_id, extra_urls=None, timeout=1.5):
                 res = fut.result()
                 if res:
                     return res
+    try:
+        rel_res = relay.lookup_via_relay(norm, timeout=6.0)
+        if isinstance(rel_res, dict) and rel_res.get("code"):
+            return rel_res
+    except Exception:
+        pass
     return None
 
 class SyncServer:
@@ -612,11 +622,16 @@ class SyncManager:
         player.set_sync_hook(player_hook)
         self.server_up = False
         self.client_up = False
+        self.relay_listener = relay.RelayListener()
 
     def start(self):
         try:
             feed.startup_cleanup()
             feed.start_background_cleanup()
+        except Exception:
+            pass
+        try:
+            self.relay_listener.start()
         except Exception:
             pass
         if self.server:
@@ -630,6 +645,10 @@ class SyncManager:
         return self
 
     def stop(self):
+        try:
+            self.relay_listener.stop()
+        except Exception:
+            pass
         if self.client:
             self.client.stop()
         if self.server:

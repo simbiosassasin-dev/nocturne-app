@@ -3028,7 +3028,19 @@ class NocturneApp:
         actions = []
         pending_n = 0
         try:
-            pending_n = friends_mod.pending_incoming_count(friends_mod.load_state())
+            st_f = friends_mod.load_state()
+            reqs_in = friends_mod.list_requests(st_f, "in", "pending")
+            pending_n = len(reqs_in)
+            seen = getattr(self, "_mobile_seen_reqs", None)
+            if seen is None:
+                self._mobile_seen_reqs = {r["request_id"] for r in reqs_in}
+            else:
+                for r in reqs_in:
+                    rid = r.get("request_id")
+                    if rid and rid not in seen:
+                        seen.add(rid)
+                        sender = r.get("name") or "Пользователь"
+                        self.toast(f"✦ Заявка в друзья от {sender}")
         except Exception:
             pending_n = 0
         actions.append(self._icon_btn(

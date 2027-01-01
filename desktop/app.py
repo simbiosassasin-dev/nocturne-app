@@ -174,6 +174,54 @@ class QtAudioBackend(player.AudioBackend):
         self._ao.setVolume(max(0.0, min(1.0, float(vol) / 100.0)))
 
 
+class FriendInviteToast(QFrame):
+    """Всплывающая плашка в стиле Steam справа внизу при новой заявке в друзья."""
+    def __init__(self, parent, req, on_accept, on_open):
+        super().__init__(parent)
+        self.setObjectName("card")
+        self.setFixedWidth(320)
+        self.setStyleSheet(
+            "QFrame#card { background: rgba(24, 16, 22, 244); "
+            "border: 1px solid #d4af37; border-radius: 12px; }"
+        )
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(6)
+        top = QHBoxLayout()
+        title = QLabel("✦ ЗАЯВКА В ДРУЗЬЯ")
+        title.setStyleSheet("color: #d4af37; font-weight: bold; font-size: 11px; letter-spacing: 1px;")
+        top.addWidget(title, 1)
+        btn_x = QPushButton("✕")
+        btn_x.setFixedSize(22, 22)
+        btn_x.setStyleSheet("background: transparent; color: #aaa; border: none;")
+        btn_x.clicked.connect(self.hide)
+        top.addWidget(btn_x)
+        lay.addLayout(top)
+
+        sender = str(req.get("name") or req.get("from_node") or "Пользователь")
+        msg = str(req.get("message") or "Хочет добавить тебя в друзья Nocturne")[:80]
+        lbl_name = QLabel(sender)
+        lbl_name.setStyleSheet("color: #f3ead8; font-weight: bold; font-size: 14px;")
+        lay.addWidget(lbl_name)
+        lbl_msg = QLabel(msg)
+        lbl_msg.setWordWrap(True)
+        lbl_msg.setStyleSheet("color: #b8afa6; font-size: 11px;")
+        lay.addWidget(lbl_msg)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        b_acc = QPushButton("✓ Принять")
+        b_acc.setObjectName("primary")
+        b_acc.clicked.connect(lambda _=False: on_accept(req["request_id"]))
+        b_open = QPushButton("Открыть")
+        b_open.setObjectName("chip")
+        b_open.clicked.connect(lambda _=False: on_open())
+        btns.addWidget(b_acc, 1)
+        btns.addWidget(b_open)
+        lay.addLayout(btns)
+        self.adjustSize()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -194,6 +242,16 @@ class MainWindow(QMainWindow):
         self._queue_key = None
         self._manual_stop = False
         self._auto_next_guard = 0.0
+        self._seen_friend_reqs = set()
+        self._friend_toast = None
+        try:
+            st0 = friends_mod.load_state()
+            self._seen_friend_reqs = {r["request_id"] for r in friends_mod.list_requests(st0, "in", "pending")}
+        except Exception:
+            pass
+        self._friend_poll_timer = QTimer(self)
+        self._friend_poll_timer.timeout.connect(self._poll_incoming_friends)
+        self._friend_poll_timer.start(2500)
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -1177,6 +1235,63 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, _finish)
 
         threading.Thread(target=_dl, daemon=True).start()
+
+
+    def _position_friend_toast(self):
+        t = getattr(self, "_friend_toast", None)
+        if t is not None and t.isVisible():
+            t.adjustSize()
+            x = max(12, self.width() - t.width() - 22)
+            y = max(12, self.height() - t.height() - 86)
+            t.move(x, y)
+            t.raise_()
+
+    def _accept_toast_req(self, rid):
+        try:
+            st = friends_mod.load_state()
+            friends_mod.accept_request(st, rid)
+            friends_mod.save_state(st)
+        except Exception:
+            pass
+        if getattr(self, "_friend_toast", None):
+            self._friend_toast.hide()
+        try:
+            if hasattr(self, "profile_page") and hasattr(self.profile_page, "_rebuild_friends_list"):
+                self.profile_page._rebuild_friends_list()
+        except Exception:
+            pass
+
+    def _open_friends_from_toast(self):
+        if getattr(self, "_friend_toast", None):
+            self._friend_toast.hide()
+        try:
+            if hasattr(self, "profile_page") and hasattr(self.profile_page, "open_friends_hub"):
+                self.profile_page.open_friends_hub()
+        except Exception:
+            pass
+
+    def _show_friend_toast(self, req):
+        if getattr(self, "_friend_toast", None) is not None:
+            self._friend_toast.deleteLater()
+        t = FriendInviteToast(self, req, self._accept_toast_req, self._open_friends_from_toast)
+        self._friend_toast = t
+        t.show()
+        self._position_friend_toast()
+        QTimer.singleShot(12000, t.hide)
+
+    def _poll_incoming_friends(self):
+        try:
+            st = friends_mod.load_state()
+            pending = friends_mod.list_requests(st, "in", "pending")
+            for req in pending:
+                rid = req.get("request_id")
+                if rid and rid not in self._seen_friend_reqs:
+                    self._seen_friend_reqs.add(rid)
+                    self._show_friend_toast(req)
+                    if hasattr(self, "profile_page") and hasattr(self.profile_page, "_rebuild_friends_list"):
+                        self.profile_page._rebuild_friends_list()
+        except Exception:
+            pass
 
 
 def main():
