@@ -1013,7 +1013,8 @@ class ProfilePage(BasePage):
         fh = QHBoxLayout()
         fh.setSpacing(7)
         fh.addWidget(self._friends_icon())
-        fh.addWidget(label("ДРУЗЬЯ", "gold"))
+        self.friends_title_lbl = label("ДРУЗЬЯ", "gold")
+        fh.addWidget(self.friends_title_lbl)
         fh.addStretch(1)
         self.btn_invite_friends = QPushButton("✦ Пригласить")
         self.btn_invite_friends.setObjectName("chip")
@@ -1138,6 +1139,18 @@ class ProfilePage(BasePage):
         box = getattr(self, "_friends_list_box", None)
         if box is None:
             return
+        rows = self._friend_rows()
+        real_cnt = len([r for r in rows if r.get("id") not in ("me", "guide")])
+        total_cnt = len(rows)
+        cnt_text = f"ДРУЗЬЯ · {real_cnt}" if real_cnt > 0 else f"ДРУЗЬЯ · {total_cnt}"
+        if hasattr(self, "friends_title_lbl"):
+            self.friends_title_lbl.setText(cnt_text)
+        try:
+            pending_n = friends_mod.pending_incoming_count(friends_mod.load_state())
+            if hasattr(self, "btn_invite_friends"):
+                self.btn_invite_friends.setText(f"✦ Заявки ({pending_n})" if pending_n else "✦ Пригласить")
+        except Exception:
+            pass
         while box.count():
             it = box.takeAt(0)
             w = it.widget()
