@@ -760,6 +760,7 @@ class ServiceManager:
                     key = (host, name, path_)
                     self.cookies[key] = (host, name, str(value or "").encode("utf-8", "ignore"))
                 con.close()
+                self._export_yt_cookies()
             except Exception:
                 pass
             finally:
@@ -772,7 +773,37 @@ class ServiceManager:
         key = (str(cookie.domain()), bytes(cookie.name()).decode("utf-8", "ignore"),
                str(cookie.path()))
         self.cookies[key] = (key[0], key[1], bytes(cookie.value()))
+        self._export_yt_cookies()
         self._refresh_states()
+
+    def _export_yt_cookies(self):
+        """Сохраняет куки YouTube/Google в Netscape-формате для yt-dlp (локально)."""
+        yt_domains = ("youtube.com", "google.com", "google.ru", "youtu.be")
+        lines = ["# Netscape HTTP Cookie File\n"]
+        count = 0
+        for (host, name, path_), (_, _, val_bytes) in list(self.cookies.items()):
+            h = str(host or "").strip()
+            if not any(h == d or h.endswith("." + d) for d in yt_domains):
+                continue
+            val = val_bytes.decode("utf-8", "ignore") if isinstance(val_bytes, (bytes, bytearray)) else str(val_bytes or "")
+            if not val:
+                continue
+            include_sub = "TRUE" if h.startswith(".") else "FALSE"
+            secure = "TRUE" if str(name).startswith("__Secure-") else "FALSE"
+            p = str(path_ or "/")
+            lines.append(f"{h}\t{include_sub}\t{p}\t{secure}\t2147483647\t{name}\t{val}\n")
+            count += 1
+        if count > 0:
+            try:
+                out_dir = os.path.dirname(paths.CACHE_MAP)
+                os.makedirs(out_dir, exist_ok=True)
+                out_path = os.path.join(out_dir, "yt_cookies.txt")
+                tmp_path = out_path + ".tmp"
+                with open(tmp_path, "w", encoding="utf-8") as cf:
+                    cf.writelines(lines)
+                os.replace(tmp_path, out_path)
+            except Exception:
+                pass
 
     def _cookie_removed(self, cookie):
         key = (str(cookie.domain()), bytes(cookie.name()).decode("utf-8", "ignore"),

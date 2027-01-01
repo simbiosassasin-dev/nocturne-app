@@ -6,7 +6,7 @@ import time
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import (
+from PySide6.QtWidgets import (QGridLayout, 
     QAbstractItemView, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
     QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
     QProgressBar, QPushButton, QSlider, QTableWidget, QTableWidgetItem,
@@ -172,7 +172,7 @@ class SearchPage(BasePage):
         super().__init__(sig)
         self.tracks = []
         self.worker = None
-        self.header("Поиск музыки", "Deezer · YouTube · прямые ссылки и страницы")
+        self.header("Поиск музыки", "Muzofond · прямые ссылки")
         top = QHBoxLayout()
         self.query = QLineEdit()
         self.query.setPlaceholderText("Название, исполнитель или ссылка http:// …")
@@ -190,6 +190,83 @@ class SearchPage(BasePage):
         self.table.customContextMenuRequested.connect(self._menu)
         self.layout_.addWidget(self.table, 1)
 
+        # --- Панель плейлистов / альбомов внизу (скролл вниз и влево-вправо + стрелочки) ---
+        self.pl_box = QWidget()
+        pl_v = QVBoxLayout(self.pl_box)
+        pl_v.setContentsMargins(0, 8, 0, 4)
+        pl_v.setSpacing(6)
+
+        pl_hdr = QHBoxLayout()
+        pl_hdr.setContentsMargins(0, 0, 0, 0)
+        pl_hdr.setSpacing(6)
+        pl_hdr.addWidget(label("ПЛЕЙЛИСТЫ И АЛЬБОМЫ", "gold"))
+        pl_hdr.addStretch(1)
+
+        arrow_css = (
+            "QPushButton { background: rgba(212, 175, 55, 0.16); color: #f5d77f; "
+            "border: 1px solid rgba(212, 175, 55, 0.45); border-radius: 6px; "
+            "font-weight: bold; font-size: 13px; padding: 0px; }"
+            "QPushButton:hover { background: rgba(212, 175, 55, 0.32); border-color: #f5d77f; }"
+        )
+        btn_left = QPushButton("◀")
+        btn_left.setFixedSize(32, 26)
+        btn_left.setCursor(Qt.PointingHandCursor)
+        btn_left.setToolTip("Прокрутить влево")
+        btn_left.setStyleSheet(arrow_css)
+
+        btn_right = QPushButton("▶")
+        btn_right.setFixedSize(32, 26)
+        btn_right.setCursor(Qt.PointingHandCursor)
+        btn_right.setToolTip("Прокрутить вправо")
+        btn_right.setStyleSheet(arrow_css)
+
+        btn_up = QPushButton("▲")
+        btn_up.setFixedSize(32, 26)
+        btn_up.setCursor(Qt.PointingHandCursor)
+        btn_up.setToolTip("Прокрутить вверх")
+        btn_up.setStyleSheet(arrow_css)
+
+        btn_down = QPushButton("▼")
+        btn_down.setFixedSize(32, 26)
+        btn_down.setCursor(Qt.PointingHandCursor)
+        btn_down.setToolTip("Прокрутить вниз")
+        btn_down.setStyleSheet(arrow_css)
+
+        pl_hdr.addWidget(btn_left)
+        pl_hdr.addWidget(btn_right)
+        pl_hdr.addWidget(btn_up)
+        pl_hdr.addWidget(btn_down)
+        pl_v.addLayout(pl_hdr)
+
+        self.pl_scroll = QScrollArea()
+        self.pl_scroll.setWidgetResizable(True)
+        self.pl_scroll.setFixedHeight(142)
+        self.pl_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.pl_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.pl_scroll.setStyleSheet(
+            "QScrollArea { border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; background: rgba(0,0,0,0.18); }"
+        )
+
+        self.pl_container = QWidget()
+        self.pl_grid = QGridLayout(self.pl_container)
+        self.pl_grid.setContentsMargins(8, 8, 8, 8)
+        self.pl_grid.setHorizontalSpacing(10)
+        self.pl_grid.setVerticalSpacing(8)
+        self.pl_scroll.setWidget(self.pl_container)
+        pl_v.addWidget(self.pl_scroll)
+
+        btn_left.clicked.connect(lambda: self.pl_scroll.horizontalScrollBar().setValue(
+            self.pl_scroll.horizontalScrollBar().value() - 320))
+        btn_right.clicked.connect(lambda: self.pl_scroll.horizontalScrollBar().setValue(
+            self.pl_scroll.horizontalScrollBar().value() + 320))
+        btn_up.clicked.connect(lambda: self.pl_scroll.verticalScrollBar().setValue(
+            self.pl_scroll.verticalScrollBar().value() - 96))
+        btn_down.clicked.connect(lambda: self.pl_scroll.verticalScrollBar().setValue(
+            self.pl_scroll.verticalScrollBar().value() + 96))
+
+        self.pl_box.hide()
+        self.layout_.addWidget(self.pl_box)
+
         bottom = QHBoxLayout()
         bottom.addWidget(label("Двойной клик — воспроизвести и сделать очередью · ПКМ — добавить в плейлист", "muted"))
         bottom.addStretch(1)
@@ -197,9 +274,6 @@ class SearchPage(BasePage):
         add.clicked.connect(lambda: self._add_selected_to_playlist())
         bottom.addWidget(add)
         self.layout_.addLayout(bottom)
-        self.layout_.addWidget(label(
-            "Поиск Deezer отдаёт 30-секундные превью; для полных треков вставляй прямую ссылку "
-            "или ссылку на страницу/плейлист — Nocturne скачает аудио через yt-dlp.", "muted", True))
 
     def do_search(self):
         q = self.query.text().strip()
@@ -215,6 +289,40 @@ class SearchPage(BasePage):
         self.worker.failed.connect(lambda e: self.sig.notify.emit("Ошибка поиска: " + e))
         self.worker.start()
 
+    def _open_playlist_url(self, pl_url, title=""):
+        if not pl_url:
+            return
+        self.query.setText(pl_url)
+        self.do_search()
+
+    def _render_playlists_bar(self):
+        while self.pl_grid.count():
+            item = self.pl_grid.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+        pls = store.load_json(paths.r("muzofond-playlists.json"), []) or []
+        if not pls:
+            self.pl_box.hide()
+            return
+        cols = 4
+        for idx, pl in enumerate(pls):
+            title = str(pl.get("title") or "Плейлист").strip()
+            purl = str(pl.get("url") or "").strip()
+            btn = QPushButton("💿  " + title)
+            btn.setMinimumHeight(42)
+            btn.setMinimumWidth(230)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setToolTip(title)
+            btn.setStyleSheet(
+                "QPushButton { padding: 8px 14px; border-radius: 9px; text-align: left; font-size: 13px; "
+                "background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.14); }"
+                "QPushButton:hover { background: rgba(212, 175, 55, 0.22); border-color: #d4af37; color: #fff; }"
+            )
+            btn.clicked.connect(lambda checked=False, u=purl, t=title: self._open_playlist_url(u, t))
+            self.pl_grid.addWidget(btn, idx // cols, idx % cols)
+        self.pl_box.show()
+
     def set_tracks(self, items):
         self.tracks = list(items or [])
         self.table.setHorizontalHeaderLabels(["№", "Название", "Исполнитель", "Источник", "Время", ""])
@@ -222,6 +330,7 @@ class SearchPage(BasePage):
         for i, t in enumerate(self.tracks):
             row(self.table, [str(i + 1), t.get("title") or "Без названия", t.get("artist") or "",
                              t.get("source") or "—", fmt_time(t.get("dur")), "▶"], t)
+        self._render_playlists_bar()
         self.sig.notify.emit(f"Найдено треков: {len(self.tracks)}")
 
     def _dbl(self, r, c):
@@ -282,20 +391,53 @@ class QueuePage(BasePage):
         super().__init__(sig)
         self.header("Моя музыка · Плеер", "Очередь · Плейлисты · Ссылки и источники")
         self.music_nav_bar("queue")
+        self._search_worker = None
+        self._search_results = []
         url_row = QHBoxLayout()
         self.quick_url = QLineEdit()
-        self.quick_url.setPlaceholderText("Вставь ссылку на аудио / поток / YouTube / SoundCloud…")
+        self.quick_url.setPlaceholderText("Введи название трека / исполнителя или вставь ссылку…")
         self.quick_url.returnPressed.connect(self._play_quick_url)
-        btn_url = QPushButton("▶ Играть по ссылке")
-        btn_url.setObjectName("primary")
-        btn_url.clicked.connect(self._play_quick_url)
+        self.btn_url = QPushButton("🔍 Найти / Играть")
+        self.btn_url.setObjectName("primary")
+        self.btn_url.clicked.connect(self._play_quick_url)
         btn_file = QPushButton("📂 С диска")
         btn_file.setToolTip("Добавить аудио или .mp4 с компьютера (можно также перетащить файлы в окно)")
         btn_file.clicked.connect(self._pick_local_files)
         url_row.addWidget(self.quick_url, 1)
-        url_row.addWidget(btn_url)
+        url_row.addWidget(self.btn_url)
         url_row.addWidget(btn_file)
         self.layout_.addLayout(url_row)
+
+        # Выпадающая панель результатов поиска по названию (для выбора исполнителя/версии)
+        self.search_box = card()
+        self.search_box.setVisible(False)
+        sb_lay = QVBoxLayout(self.search_box)
+        sb_lay.setContentsMargins(10, 8, 10, 8)
+        sb_lay.setSpacing(6)
+        sb_top = QHBoxLayout()
+        self.search_hdr = label("Результаты поиска", "gold")
+        sb_top.addWidget(self.search_hdr, 1)
+        btn_sr_play = QPushButton("▶ Играть")
+        btn_sr_play.setObjectName("primary")
+        btn_sr_play.clicked.connect(self._play_selected_search)
+        btn_sr_add = QPushButton("＋ В очередь")
+        btn_sr_add.clicked.connect(self._enqueue_selected_search)
+        btn_sr_close = QPushButton("✕")
+        btn_sr_close.setObjectName("chip")
+        btn_sr_close.setFixedWidth(30)
+        btn_sr_close.setToolTip("Скрыть результаты поиска")
+        btn_sr_close.clicked.connect(lambda: self.search_box.setVisible(False))
+        sb_top.addWidget(btn_sr_play)
+        sb_top.addWidget(btn_sr_add)
+        sb_top.addWidget(btn_sr_close)
+        sb_lay.addLayout(sb_top)
+
+        self.search_table = make_table(["№", "Название", "Исполнитель", "Источник", "Время", ""])
+        self.search_table.setMinimumHeight(130)
+        self.search_table.setMaximumHeight(220)
+        self.search_table.cellDoubleClicked.connect(lambda r, c: self._play_search_row(r))
+        sb_lay.addWidget(self.search_table)
+        self.layout_.addWidget(self.search_box)
         self.setAcceptDrops(True)
         self.now = card()
         nl = QHBoxLayout(self.now)
@@ -318,23 +460,143 @@ class QueuePage(BasePage):
             ("↑ Выше", lambda: self._move(-1)),
             ("↓ Ниже", lambda: self._move(1)),
             ("✕ Убрать", lambda: self._remove()),
-            ("Очистить", self._clear),
         ]:
             b = QPushButton(txt)
             b.clicked.connect(fn)
             bar.addWidget(b)
         bar.addStretch(1)
+        b_clr = QPushButton("Очистить")
+        b_clr.setToolTip("Очистить всю очередь воспроизведения")
+        b_clr.clicked.connect(self._clear)
+        bar.addWidget(b_clr)
         self.layout_.addLayout(bar)
+
+    def _is_direct_url(self, text):
+        t = text.strip()
+        if " " in t:
+            return False
+        if t.startswith(("http://", "https://", "file://")):
+            return True
+        if "/" in t and "." in t.split("/")[0]:
+            return True
+        return False
+
+    def _local_library_matches(self, query_text):
+        q_low = query_text.lower().strip()
+        if not q_low:
+            return []
+        seen = set()
+        found = []
+        pools = []
+        try:
+            pools.extend(store.load_history() or [])
+        except Exception:
+            pass
+        try:
+            for pl in (store.load_playlists() or []):
+                pools.extend(pl.get("items") or [])
+        except Exception:
+            pass
+        for raw in pools:
+            if not isinstance(raw, dict):
+                continue
+            title = str(raw.get("title") or "")
+            artist = str(raw.get("artist") or "")
+            url = str(raw.get("url") or "")
+            if not url or url in seen:
+                continue
+            if q_low in f"{title} {artist}".lower():
+                seen.add(url)
+                t_copy = dict(raw)
+                if not t_copy.get("source"):
+                    t_copy["source"] = "библиотека"
+                found.append(store.norm_track(t_copy))
+        return found
 
     def _play_quick_url(self):
         u = self.quick_url.text().strip()
         if not u:
             return
-        if not (u.startswith("http://") or u.startswith("https://")) and "." in u:
-            u = "https://" + u
-        tr = store.norm_track({"title": u.split("/")[-1] or u, "url": u, "source": "url"})
-        self.quick_url.clear()
-        self.sig.play_tracks.emit([tr], 0)
+        if self._is_direct_url(u):
+            if not (u.startswith("http://") or u.startswith("https://") or u.startswith("file://")):
+                u = "https://" + u
+            tr = store.norm_track({"title": u.split("/")[-1] or u, "url": u, "source": "url"})
+            self.quick_url.clear()
+            self.search_box.setVisible(False)
+            self.sig.play_tracks.emit([tr], 0)
+            return
+
+        # Режим поиска трека по названию / исполнителю
+        if self._search_worker and self._search_worker.isRunning():
+            return
+        local_hits = self._local_library_matches(u)
+        self._search_results = list(local_hits)
+        self._render_search_results(u, loading=True)
+        from desktop.workers import SearchWorker
+        self._search_worker = SearchWorker(u)
+        self._search_worker.done.connect(lambda items, q_str=u, loc=local_hits: self._on_search_done(q_str, loc, items))
+        self._search_worker.failed.connect(lambda err: self._on_search_failed(err))
+        self._search_worker.start()
+
+    def _on_search_done(self, query_str, local_hits, remote_items):
+        seen = {str(t.get("url") or "") for t in local_hits if t.get("url")}
+        merged = list(local_hits)
+        for it in (remote_items or []):
+            u = str(it.get("url") or "")
+            if u and u not in seen:
+                seen.add(u)
+                merged.append(it)
+        self._search_results = merged
+        self._render_search_results(query_str, loading=False)
+
+    def _on_search_failed(self, err):
+        self.search_hdr.setText(f"Поиск завершён (ошибка сети: {err})")
+        self.sig.notify.emit("Ошибка поиска: " + str(err))
+
+    def _render_search_results(self, query_str, loading=False):
+        self.search_box.setVisible(True)
+        cnt = len(self._search_results)
+        if loading:
+            self.search_hdr.setText(f"Ищем «{query_str}»… (уже найдено: {cnt})")
+        else:
+            self.search_hdr.setText(f"Найдено по запросу «{query_str}»: {cnt} (двойной клик — играть)")
+        self.search_table.setRowCount(0)
+        for i, t in enumerate(self._search_results):
+            row(self.search_table, [
+                str(i + 1),
+                t.get("title") or "Без названия",
+                t.get("artist") or "Неизвестный исполнитель",
+                t.get("source") or "—",
+                fmt_time(t.get("dur")),
+                "▶"
+            ], t)
+
+    def _play_search_row(self, r):
+        if 0 <= r < len(self._search_results):
+            tr = self._search_results[r]
+            self.sig.play_tracks.emit([tr], 0)
+
+    def _play_selected_search(self):
+        r = self.search_table.currentRow()
+        if r < 0 and self._search_results:
+            r = 0
+        self._play_search_row(r)
+
+    def _enqueue_selected_search(self):
+        r = self.search_table.currentRow()
+        if r < 0 and self._search_results:
+            r = 0
+        if 0 <= r < len(self._search_results):
+            tr = self._search_results[r]
+            q = player.load_queue()
+            items = q.get("items") or []
+            items.append(tr)
+            q["items"] = items
+            if q.get("index", -1) < 0:
+                q["index"] = 0
+            player.save_queue(q)
+            self.reload()
+            self.sig.notify.emit(f"Добавлено в очередь: {tr.get('title', 'Трек')}")
 
     def _pick_local_files(self):
         files, _ = QFileDialog.getOpenFileNames(
@@ -442,11 +704,35 @@ class QueuePage(BasePage):
                 q["index"] = -1
             q["items"] = items
             player.save_queue(q)
+            if not items:
+                try:
+                    player.stop_player()
+                except Exception:
+                    pass
             self.reload()
 
     def _clear(self):
+        q = player.load_queue()
+        cnt = len(q.get("items") or [])
+        if cnt == 0:
+            return
+        from PySide6.QtWidgets import QMessageBox
+        ans = QMessageBox.question(
+            self,
+            "Очистить очередь",
+            f"Удалить все треки из очереди ({cnt} шт.)?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
         player.save_queue({"index": -1, "items": []})
+        try:
+            player.stop_player()
+        except Exception:
+            pass
         self.reload()
+        self.sig.notify.emit("Очередь очищена")
 
 
 # --- История и статистика ---

@@ -83,7 +83,7 @@ class MpvBackend(AudioBackend):
             "--title=" + (title or "Nocturne"),
             "--input-ipc-server=" + paths.SOCK,
             "--ytdl-format=bestaudio/best",
-            "--user-agent=Mozilla/5.0",
+            "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             "--force-window=no", "--audio-display=no",
             "--cache=yes", "--demuxer-max-bytes=120M",
             "--volume=" + str(max(0, min(100, int(store.load_prefs().get("volume", 100))))),
@@ -188,15 +188,30 @@ def note_ended():
 
 # --- Очередь и статус ---
 
+def _persist_queue_path():
+    return paths.p("queue-persist.json")
+
+
 def load_queue():
-    d = store.load_json(paths.QUEUE, {"index": -1, "items": []})
-    if isinstance(d, dict) and isinstance(d.get("items"), list):
-        return d
+    for path in (paths.QUEUE, _persist_queue_path()):
+        d = store.load_json(path, None)
+        if isinstance(d, dict) and isinstance(d.get("items"), list):
+            if path != paths.QUEUE:
+                try:
+                    store.save_json(paths.QUEUE, d)
+                except Exception:
+                    pass
+            return d
     return {"index": -1, "items": []}
 
 
 def save_queue(q):
-    store.save_json(paths.QUEUE, q)
+    data = q if isinstance(q, dict) else {"index": -1, "items": []}
+    store.save_json(paths.QUEUE, data)
+    try:
+        store.save_json(_persist_queue_path(), data)
+    except Exception:
+        pass
 
 
 # --- Режим повтора: off → all → one (Этап 12, Задача 2) ---
@@ -417,8 +432,106 @@ def find_cached(track):
     return None
 
 
+def _resolve_via_mirrors(q_str):
+    variants = [q_str]
+    clean_q = re.sub(r'\s*[\(\[].*?[\)\]]', '', q_str).strip()
+    if clean_q and clean_q.lower() != q_str.lower():
+        variants.append(clean_q)
+    for query in variants:
+        try:
+            mf = search_mod.search_muzofond(query)
+            if mf and mf[0].get("url"):
+                stream = resolve_play_url(mf[0])
+                if stream and not stream.startswith("resolve://"):
+                    return stream
+        except Exception:
+            pass
+        try:
+            vk = search_mod.search_vk_music(query)
+            for item in (vk or []):
+                direct = item.get("direct_url") or item.get("preview") or item.get("url") or ""
+                if direct.startswith("http"):
+                    return direct
+        except Exception:
+            pass
+    return ""
+
+
+def _get_yt_cookies_path() -> str | None:
+    candidates = [
+        os.path.join(os.path.dirname(paths.CACHE_MAP), "yt_cookies.txt"),
+        os.path.expanduser("~/.local/share/nocturne/yt_cookies.txt"),
+    ]
+    for p in candidates:
+        if os.path.exists(p) and os.path.getsize(p) > 0:
+            return p
+    return None
+
+
+def _extract_yt_audio(video_url: str) -> str:
+    cmd = [
+        "yt-dlp",
+        "-f", "bestaudio/best",
+        "-g",
+        "--no-playlist",
+        "--no-warnings",
+    ]
+    cookie_path = _get_yt_cookies_path()
+    if cookie_path:
+        cmd.extend(["--cookies", cookie_path])
+    cmd.append(video_url)
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        for line in (res.stdout or "").splitlines():
+            line = line.strip()
+            if line.startswith("http"):
+                return line
+    except Exception as e:
+        print(f"[player] yt-dlp extract error for {video_url}: {e}")
+    return ""
+
+
 def resolve_play_url(track):
+    direct = str(track.get("direct_url") or "").strip()
+    if direct.startswith("http"):
+        track["resolved_url"] = direct
+        return direct
     url = track.get("url", "") or ""
+    yt_domains = ("youtube.com", "youtu.be", "https://youtube.com")
+
+    if url.startswith("resolve://"):
+        q_str = str(track.get("q") or "").strip()
+        if not q_str:
+            parts = url.split("/", 3)
+            q_str = urllib.parse.unquote(parts[3]) if len(parts) > 3 else ""
+        if q_str:
+            stream = _extract_yt_audio(f"ytsearch1:{q_str}")
+            if stream:
+                track["resolved_url"] = stream
+                return stream
+            stream = _resolve_via_mirrors(q_str)
+            if stream:
+                track["resolved_url"] = stream
+                return stream
+        return ""
+
+    if any(d in url for d in yt_domains):
+        target_url = url if ("watch?v=" in url or "youtu.be/" in url or "/shorts/" in url) else ""
+        if not target_url:
+            q_tmp = str(track.get("q") or f"{track.get('artist', '')} - {track.get('title', '')}").strip(" -")
+            if q_tmp:
+                target_url = f"ytsearch1:{q_tmp}"
+        stream = _extract_yt_audio(target_url) if target_url else ""
+        if stream:
+            track["resolved_url"] = stream
+            return stream
+        q_str = str(track.get("q") or f"{track.get('artist', '')} - {track.get('title', '')}").strip(" -")
+        if q_str:
+            stream = _resolve_via_mirrors(q_str)
+            if stream:
+                track["resolved_url"] = stream
+                return stream
+
     if "muzofond.fm/track/" in url:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -443,6 +556,7 @@ def resolve_play_url(track):
                 return stream
         except Exception:
             pass
+
     return url
 
 
