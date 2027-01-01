@@ -1339,6 +1339,13 @@ class ProfilePage(BasePage):
         add.clicked.connect(lambda _checked=False: self.add_music())
         self.btn_music_add = add
         h.addWidget(add)
+        # Задача 3: вход в полноценный плеер/очередь теперь живёт в Профиле.
+        open_player = QPushButton("▶ Плеер")
+        open_player.setObjectName("chip")
+        open_player.setToolTip("Открыть плеер, очередь и источники музыки")
+        open_player.clicked.connect(lambda _checked=False: self.open_player_page())
+        self.btn_open_player = open_player
+        h.addWidget(open_player)
         ml.addLayout(h)
         self.music_list = QVBoxLayout()
         self.music_list.setSpacing(4)
@@ -1414,6 +1421,13 @@ class ProfilePage(BasePage):
         self.sig.notify.emit(
             f"Добавлено в личную музыку: {len(added)}" if added
             else "Ничего не добавлено (форматы: mp3, flac, ogg, wav)")
+
+    def open_player_page(self):
+        """Открывает страницу плеера/очереди (глобальный плеербар остаётся внизу)."""
+        win = self.window()
+        select = getattr(win, "select", None)
+        if callable(select):
+            select("queue")
 
     def play_music(self, track):
         """Клик по треку — воспроизведение через нижний плеер приложения."""

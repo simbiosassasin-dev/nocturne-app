@@ -296,6 +296,12 @@ class MainWindow(QMainWindow):
             b.clicked.connect(lambda _=False, k=key: self.select(k))
             sl.insertWidget(2 + i, b)
             self.nav_buttons[key] = b
+        # Задача 3: отдельный пункт «Плеер» убран из бокового меню ПК — вход
+        # в плеер/очередь находится в Профиле (кнопка «▶ Плеер» карточки Музыка).
+        # Сама страница queue и нижний плеербар остаются (select("queue") работает).
+        queue_nav = self.nav_buttons.get("queue")
+        if queue_nav is not None:
+            queue_nav.setVisible(False)
         # «Друзья» в левом меню: векторная иконка, открывает колонку друзей
         self.friends_btn = QPushButton("   Друзья")
         self.friends_btn.setObjectName("nav")

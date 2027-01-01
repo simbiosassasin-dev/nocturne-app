@@ -291,8 +291,10 @@ def run_app_checks():
             import traceback
             traceback.print_exc()
             check(False, f"вкладка «{tid}» упала: {exc!r}")
-    check(len(fui.TABS) == 9, f"вкладок ровно 9 ({len(fui.TABS)})")
-    check(len(fui.TAB_ICONS) == 9, "иконки заданы для всех 9 вкладок")
+    # Задача 3: отдельный «Плеер» убран из меню (8 вкладок), плеер в Профиле.
+    check(len(fui.TABS) == 8, f"в меню 8 вкладок без отдельного Плеера ({len(fui.TABS)})")
+    check(len(fui.TAB_ICONS) == 8, "иконки заданы для всех 8 вкладок")
+    check(not any(t[0] == "player" for t in fui.TABS), "пункта player нет в нижнем меню")
 
     # --- сервисы ---
     svc = built["services"]

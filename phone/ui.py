@@ -30,8 +30,10 @@ except ImportError:
     from phone import profile_cards
 
 
+# Задача 3: отдельный пункт «Плеер» убран из меню — плеер встроен в
+# Профиль → «Моя музыка» (см. _profile_section_controls и _tab_player).
+# Маршрут "player" сохранён внутренне для совместимости вызовов.
 TABS = [
-    ("player", "Плеер", "♱"),
     ("search", "Поиск", "⌕"),
     ("history", "История", "☾"),
     ("prefs", "Вкусы", "⚙"),
@@ -44,7 +46,6 @@ TABS = [
 
 # Иконки нижней навигации (Этап 7, мобильный режим < 700 px)
 TAB_ICONS = {
-    "player": ft.Icons.MUSIC_NOTE,
     "search": ft.Icons.SEARCH,
     "history": ft.Icons.HISTORY,
     "prefs": ft.Icons.TUNE,
@@ -236,10 +237,11 @@ class NocturneApp:
         if self.queue_limit < 10:
             self.queue_limit = 50
 
-        self.tab = "player"
-        self.profile_section = str(raw_prefs.get("profileSection") or "profile")
+        # Задача 3: плеер переехал в Профиль → «Моя музыка».
+        self.tab = "profile"
+        self.profile_section = str(raw_prefs.get("profileSection") or "music")
         if self.profile_section not in [x[0] for x in PROFILE_SECTIONS]:
-            self.profile_section = "profile"
+            self.profile_section = "music"
         self.selected_playlist = str(raw_prefs.get("selectedPlaylist") or "")
 
         # --- Этап 7: адаптивная раскладка Flet (mobile < 700 / tablet ≥ 700) ---
@@ -441,9 +443,18 @@ class NocturneApp:
         return themes.THEMES.get(self._theme_id, themes.THEMES["cathedral"]).get("name", "Собор")
 
     def _active_tab(self):
+        # Внутренний маршрут "player" больше не является пунктом меню:
+        # подсвечиваем вкладку «Профиль» (музыка встроена в её раздел).
+        if self.tab == "player":
+            return "profile"
         if self.tab == "profile" and self.profile_section == "playlists":
             return "playlists"
         return self.tab
+
+    def _open_music_section(self):
+        """Открыть встроенный музыкальный раздел Профиля (бывшая вкладка Плеер)."""
+        self.tab = "profile"
+        self.profile_section = "music"
 
     def _genres(self):
         return parse_csv(self.fav_genres)
@@ -596,6 +607,8 @@ class NocturneApp:
             padding=ft.Padding(12, 8, 12, 8),
             bgcolor=t["panel"],
             border=ft.Border.all(1, hexrgba(t["gold"], 0.22)),
+            on_click=lambda e: self._open_music_section(),
+            tooltip="Открыть «Мою музыку»",
         )
 
     # --- безопасная перерисовка ---
@@ -649,7 +662,10 @@ class NocturneApp:
         q = player.load_queue()
         sig = self._status_signature(st, q)
         if not force and sig == self._last_sig:
-            if self.tab == "player":
+            # Слайдер/время живут в полном плеере, встроенном в Профиль→Музыка.
+            music_open = self.tab == "player" or (
+                self.tab == "profile" and self.profile_section == "music")
+            if music_open:
                 self._update_live(st)
             return
         self._last_sig = sig
@@ -830,7 +846,10 @@ class NocturneApp:
         return chips
 
     def switch_tab(self, tab):
-        if tab == "playlists":
+        if tab == "player":
+            # Обратная совместимость: старые вызовы ведём в Профиль → Музыка.
+            self._open_music_section()
+        elif tab == "playlists":
             self.tab = "profile"
             self.profile_section = "playlists"
         elif tab == "profile":
@@ -1092,7 +1111,7 @@ class NocturneApp:
                 self.toast("Не удалось запустить трек")
                 return
             if go_player:
-                self.tab = "player"
+                self._open_music_section()
             self.redraw()
             self.request_redraw(force=True)
         except Exception as exc:
@@ -1757,7 +1776,9 @@ class NocturneApp:
         if self.profile_section == "analysis":
             return self._profile_analysis()
         if self.profile_section == "music":
-            return self._profile_music(st)
+            # Задача 3: полноценный музыкальный раздел бывшей вкладки «Плеер»
+            # (now-playing, перемотка, очередь, ссылки) + библиотека «Моя музыка».
+            return list(self._tab_player(st, q)) + list(self._profile_music(st))
         return self._profile_main(st, q)
 
     def _tab_profile(self, st, q):
@@ -3975,7 +3996,7 @@ class NocturneApp:
                 try:
                     payload = {"items": self.results, "index": 0}
                     player.playqueue(store.b64e(json.dumps(payload, ensure_ascii=False)))
-                    self.tab = "player"
+                    self.tab = "profile"; self.profile_section = "music"
                 except Exception:
                     pass
             self.request_redraw(force=True)
@@ -4005,7 +4026,7 @@ class NocturneApp:
                 return
             self.searching = False
             if n:
-                self.tab = "player"
+                self.tab = "profile"; self.profile_section = "music"
                 self.shown_query = store.text_read(paths.QUERY, q) or q
                 self.search_msg = ""
             else:
@@ -4329,7 +4350,7 @@ class NocturneApp:
             if n:
                 self.preview_id = ""
                 self.src_msg = ""
-                self.tab = "player"
+                self.tab = "profile"; self.profile_section = "music"
             else:
                 self.src_msg = "Не удалось прочитать треки по ссылке" + (": " + err if err else "")
             self.request_redraw(force=True)
