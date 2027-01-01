@@ -576,15 +576,24 @@ class MainWindow(QMainWindow):
     # --- Встроенная панель сервисов (правая колонка сплиттера) ---
 
     def _service_panel_width(self):
-        """Комфортная стартовая ширина: ~48% ширины окна (45–50%),
-        но не меньше 700 px — чтобы десктопная версия vk.ru помещалась
-        без горизонтального скролла. Центр не сжимаем сильнее ~500 px."""
+        """Комфортная стартовая ширина: ~52% ширины окна,
+        но не меньше 740 px — чтобы десктопная версия vk.ru помещалась
+        без горизонтального скролла."""
+        sw = max(self.right_splitter.width(), self.width() - 220)
+        want = max(int(self.width() * 0.52), 740)
+        cap = sw - 380
+        if cap < 360:
+            cap = int(sw * 0.55)
+        return max(360, min(want, cap))
+
+    def _apply_service_panel_size(self):
+        browser = self.services._browser
+        if browser is None or not browser.isVisible():
+            return
+        panel_w = self._service_panel_width()
         sw = self.right_splitter.width()
-        want = max(int(self.width() * 0.48), 700)
-        cap = sw - 500
-        if cap < 300:                      # узкое окно — не больше половины
-            cap = int(sw * 0.5)
-        return max(300, min(want, cap))
+        if sw > panel_w:
+            self.right_splitter.setSizes([sw - panel_w, panel_w])
 
     def show_service_panel(self):
         """Открыть панель сервисов справа (вызывается ServiceBrowser.open)."""
@@ -593,12 +602,13 @@ class MainWindow(QMainWindow):
         if page:
             # правая колонка «Друзья» уступает место — центр не сжимается дважды
             page.set_friends_visible(False)
-        if browser is None or browser.isVisible():
+        if browser is None:
             return
-        browser.show()
-        panel_w = self._service_panel_width()
-        sw = self.right_splitter.width()
-        self.right_splitter.setSizes([sw - panel_w, panel_w])
+        if not browser.isVisible():
+            browser.show()
+        self._apply_service_panel_size()
+        QTimer.singleShot(0, self._apply_service_panel_size)
+        QTimer.singleShot(50, self._apply_service_panel_size)
         browser.raise_()
 
     def hide_service_panel(self):
