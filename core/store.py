@@ -411,12 +411,55 @@ def save_prefs(prefs):
 
 # --- Профиль (обложка, аватар, рамка, стена, чаты, имя, музыка, группы) ---
 
+ABOUT_MAX_LEN = 5000
+
+PROFILE_STATUSES = [
+    {"id": "online", "label": "В сети", "icon": "●", "color": "#4ade80"},
+    {"id": "dnd", "label": "Не беспокоить", "icon": "⛔", "color": "#f87171"},
+    {"id": "away", "icon": "☾", "label": "Отошёл", "color": "#fbbf24"},
+    {"id": "gaming", "icon": "🎮", "label": "В игре", "color": "#60a5fa"},
+    {"id": "music", "icon": "♫", "label": "Слушаю музыку", "color": "#c084fc"},
+    {"id": "invisible", "icon": "○", "label": "Невидимка", "color": "#9ca3af"},
+]
+
+PROFILE_EMBLEMS = {
+    "none": {"id": "none", "title": "Без значка", "icon": "", "tier": "free"},
+    "star": {"id": "star", "title": "Ночная звезда", "icon": "✦", "tier": "free"},
+    "moon": {"id": "moon", "title": "Полумесяц", "icon": "☾", "tier": "free"},
+    "vinyl": {"id": "vinyl", "title": "Винил", "icon": "◉", "tier": "free"},
+    "crown": {"id": "crown", "title": "Корона", "icon": "♛", "tier": "free"},
+    "hollow_smile": {
+        "id": "hollow_smile",
+        "title": "Hollow Smile (Персонаж)",
+        "icon": "😈",
+        "sticker_pack": "hollow_smile_solo",
+        "sticker_id": "19_hollow_smile",
+        "tier": "character",
+    },
+    "hollow_ritual": {
+        "id": "hollow_ritual",
+        "title": "Hollow Smile: Ритуал",
+        "icon": "🕷",
+        "sticker_pack": "hollow_smile_solo",
+        "sticker_id": "01_hollow_smile",
+        "tier": "character",
+    },
+}
+
+
+def get_profile_emblem(emblem_id):
+    eid = str(emblem_id or "none").strip()
+    return PROFILE_EMBLEMS.get(eid) or PROFILE_EMBLEMS["none"]
+
+
 DEFAULT_PROFILE = {
     "nick": "Избранное",
     "first_name": "",                    # Имя/Фамилия — Этап 6
     "last_name": "",
     "status": "В сети",
+    "status_kind": "online",
     "about": "",
+    "emblem": "none",                    # Значок профиля (бесплатный / с персонажем)
     "cover": {"kind": "gradient", "value": "blood"},
     "avatar": {"kind": "sticker", "pack": "hollow_smile_solo", "id": "19_hollow_smile"},
     "frame": "blood",
@@ -489,10 +532,25 @@ def load_profile():
                 rec["url"] = str(b.get("url") or "")[:240]
                 clean_badges.append(rec)
         out["verified_badges"] = clean_badges
+    out["about"] = str(out.get("about") or "")[:ABOUT_MAX_LEN]
+    out["status"] = str(out.get("status") or "В сети")[:80]
+    sk = str(out.get("status_kind") or "online").strip()
+    valid_sk = {s["id"] for s in PROFILE_STATUSES}
+    out["status_kind"] = sk if sk in valid_sk else "online"
+    em = str(out.get("emblem") or "none").strip()
+    out["emblem"] = em if em in PROFILE_EMBLEMS else "none"
     return out
 
 
 def save_profile(data):
+    if isinstance(data, dict):
+        data = dict(data)
+        if "about" in data:
+            data["about"] = str(data.get("about") or "")[:ABOUT_MAX_LEN]
+        if "status" in data:
+            data["status"] = str(data.get("status") or "В сети")[:80]
+        if "emblem" in data and str(data["emblem"]) not in PROFILE_EMBLEMS:
+            data["emblem"] = "none"
     save_json(paths.PROFILE, data)
 
 

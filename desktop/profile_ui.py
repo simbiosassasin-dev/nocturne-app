@@ -745,6 +745,10 @@ class ProfilePage(BasePage):
         # (иначе ник или «Мой профиль»), а не legacy-заглушка «Избранное».
         trow = QHBoxLayout()
         trow.setSpacing(10)
+        self.emblem_lbl = QLabel("")
+        self.emblem_lbl.setObjectName("profileEmblem")
+        self.emblem_lbl.hide()
+        trow.addWidget(self.emblem_lbl, 0, Qt.AlignVCenter)
         self.header_title = QLabel("")
         self.header_title.setObjectName("profileName")
         self.header_title.setMinimumWidth(0)
@@ -761,6 +765,11 @@ class ProfilePage(BasePage):
         self.btn_edit_name.setToolTip("Задать Имя и Фамилию")
         self.btn_edit_name.clicked.connect(self.edit_name)
         trow.addWidget(self.btn_edit_name, 0, Qt.AlignTop)
+        self.btn_settings = QPushButton("⚙ Настройки")
+        self.btn_settings.setObjectName("chip")
+        self.btn_settings.setToolTip("Настройки, темы и синхронизация")
+        self.btn_settings.clicked.connect(self._open_settings_page)
+        trow.addWidget(self.btn_settings, 0, Qt.AlignTop)
         info.addLayout(trow)
         # Строка под заголовком: подсказка/полное имя (контракт Этапа 6)
         # и компактное редактирование ника.
@@ -793,10 +802,19 @@ class ProfilePage(BasePage):
         mid.addWidget(self.btn_status_emoji)
         self.about = QLineEdit()
         self.about.setObjectName("aboutEdit")
-        self.about.setPlaceholderText("О себе — пару слов о своём ритуале…")
+        self.about.setMaxLength(store.ABOUT_MAX_LEN)
+        self.about.setPlaceholderText("О себе (до 5000 символов)…")
         self.about.editingFinished.connect(self.save_about)
         mid.addWidget(self.about, 1)
+        self.btn_about_full = QPushButton("✎ О себе")
+        self.btn_about_full.setObjectName("chip")
+        self.btn_about_full.setToolTip("Полный редактор описания (до 5000 символов)")
+        self.btn_about_full.clicked.connect(self.open_about_editor)
+        mid.addWidget(self.btn_about_full)
         info.addLayout(mid)
+        self.about_preview = label("", "muted", True)
+        self.about_preview.hide()
+        info.addWidget(self.about_preview)
         edits = QHBoxLayout()
         self.btn_cover = QPushButton("Обложка ▾")
         self.btn_cover.clicked.connect(self.menu_cover)
@@ -804,10 +822,13 @@ class ProfilePage(BasePage):
         self.btn_avatar.clicked.connect(self.menu_avatar)
         self.btn_frame = QPushButton("Рамка ▾")
         self.btn_frame.clicked.connect(self.menu_frame)
+        self.btn_emblem = QPushButton("✦ Значок ▾")
+        self.btn_emblem.setToolTip("Значок профиля: бесплатные и персонаж Hollow Smile")
+        self.btn_emblem.clicked.connect(self.menu_emblem)
         self.btn_badges = QPushButton("✓ Бейджи")
         self.btn_badges.setToolTip("Значки YouTube / TikTok / Музыкант")
         self.btn_badges.clicked.connect(self.open_badges_editor)
-        for b in (self.btn_cover, self.btn_avatar, self.btn_frame, self.btn_badges):
+        for b in (self.btn_cover, self.btn_avatar, self.btn_frame, self.btn_emblem, self.btn_badges):
             edits.addWidget(b)
         self.offset_label = label("Сдвиг", "muted")
         edits.addWidget(self.offset_label)
@@ -1204,11 +1225,97 @@ class ProfilePage(BasePage):
             self.status.setFocus()
             self.status.lineEdit().insert(ch)
 
+    def _open_settings_page(self):
+        win = self.window()
+        if win is not None and hasattr(win, "select"):
+            win.select("settings")
+
+    def _refresh_emblem_badge(self):
+        em = store.get_profile_emblem(self.profile.get("emblem"))
+        icon = em.get("icon") or ""
+        if icon:
+            self.emblem_lbl.setText(icon)
+            tier = "Персонаж Hollow Smile" if em.get("tier") == "character" else "Бесплатный значок"
+            self.emblem_lbl.setToolTip(f"{em.get('title')} ({tier})")
+            self.emblem_lbl.show()
+        else:
+            self.emblem_lbl.hide()
+
+    def _refresh_about_preview(self):
+        txt = str(self.profile.get("about") or "").strip()
+        if len(txt) > 90 or "\n" in txt:
+            self.about_preview.setText(txt[:420] + ("…" if len(txt) > 420 else ""))
+            self.about_preview.show()
+        else:
+            self.about_preview.hide()
+
+    def menu_emblem(self):
+        m = QMenu(self)
+        m.addSection("Бесплатные значки")
+        for eid, em in store.PROFILE_EMBLEMS.items():
+            if em.get("tier") != "free":
+                continue
+            p = f"{em['icon']} " if em.get("icon") else ""
+            a = m.addAction(f"{p}{em['title']}")
+            a.setCheckable(True)
+            a.setChecked((self.profile.get("emblem") or "none") == eid)
+            a.triggered.connect(lambda _=False, k=eid: self.set_emblem(k))
+        m.addSection("Персонаж (Hollow Smile)")
+        for eid, em in store.PROFILE_EMBLEMS.items():
+            if em.get("tier") != "character":
+                continue
+            a = m.addAction(f"{em['icon']} {em['title']}")
+            a.setCheckable(True)
+            a.setChecked((self.profile.get("emblem") or "none") == eid)
+            a.triggered.connect(lambda _=False, k=eid: self.set_emblem(k))
+        m.exec(self.btn_emblem.mapToGlobal(self.btn_emblem.rect().bottomLeft()))
+
+    def set_emblem(self, emblem_id):
+        self.profile["emblem"] = emblem_id if emblem_id in store.PROFILE_EMBLEMS else "none"
+        store.save_profile(self.profile)
+        self._refresh_emblem_badge()
+        self.sig.notify.emit("Значок профиля обновлён")
+
+    def open_about_editor(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Описание профиля (до 5000 символов)")
+        dlg.resize(520, 340)
+        vl = QVBoxLayout(dlg)
+        ed = QTextEdit()
+        ed.setPlainText(str(self.profile.get("about") or ""))
+        vl.addWidget(ed, 1)
+        cnt = label(f"{len(ed.toPlainText())} / {store.ABOUT_MAX_LEN}", "muted")
+        def _chg():
+            t = ed.toPlainText()
+            if len(t) > store.ABOUT_MAX_LEN:
+                ed.blockSignals(True)
+                ed.setPlainText(t[:store.ABOUT_MAX_LEN])
+                ed.blockSignals(False)
+                t = ed.toPlainText()
+            cnt.setText(f"{len(t)} / {store.ABOUT_MAX_LEN}")
+        ed.textChanged.connect(_chg)
+        row = QHBoxLayout()
+        row.addWidget(cnt, 1)
+        b1, b2 = QPushButton("Сохранить"), QPushButton("Отмена")
+        b1.clicked.connect(dlg.accept)
+        b2.clicked.connect(dlg.reject)
+        row.addWidget(b1)
+        row.addWidget(b2)
+        vl.addLayout(row)
+        if dlg.exec():
+            txt = ed.toPlainText()[:store.ABOUT_MAX_LEN]
+            self.profile["about"] = txt
+            store.save_profile(self.profile)
+            self.about.setText(txt.replace("\n", " "))
+            self._refresh_about_preview()
+            self.sig.notify.emit("Описание сохранено")
+
     def save_about(self):
-        text = self.about.text().strip()[:160]
+        text = self.about.text().strip()[:store.ABOUT_MAX_LEN]
         if text != self.profile.get("about"):
             self.profile["about"] = text
             store.save_profile(self.profile)
+            self._refresh_about_preview()
 
     def save_offset(self, value):
         spec = dict(self.profile.get("cover") or {})
@@ -1815,6 +1922,11 @@ class ProfilePage(BasePage):
         open_player.clicked.connect(lambda _checked=False: self.open_player_page())
         self.btn_open_player = open_player
         h.addWidget(open_player)
+        for txt, key in [("♫ Плейлисты", "playlists"), ("⚯ Источники", "sources")]:
+            btn = QPushButton(txt)
+            btn.setObjectName("chip")
+            btn.clicked.connect(lambda _=False, k=key: self.window().select(k) if hasattr(self.window(), "select") else None)
+            h.addWidget(btn)
         ml.addLayout(h)
         self.music_list = QVBoxLayout()
         self.music_list.setSpacing(4)
@@ -1970,8 +2082,10 @@ class ProfilePage(BasePage):
         else:
             self.status.setEditText(status)     # свой статус (с эмодзи)
         self.status.blockSignals(False)
-        if self.about.text() != self.profile.get("about"):
+        if self.about.text() != (self.profile.get("about") or ""):
             self.about.setText(self.profile.get("about") or "")
+        self._refresh_about_preview()
+        self._refresh_emblem_badge()
         self.cover.set_spec(self.profile.get("cover"))
         self.avatar.set_spec(self.profile.get("avatar"))
         self.avatar.set_frame(self.profile.get("frame"))

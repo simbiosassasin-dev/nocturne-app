@@ -299,17 +299,18 @@ class MainWindow(QMainWindow):
         # Задача 3: отдельный пункт «Плеер» убран из бокового меню ПК — вход
         # в плеер/очередь находится в Профиле (кнопка «▶ Плеер» карточки Музыка).
         # Сама страница queue и нижний плеербар остаются (select("queue") работает).
-        queue_nav = self.nav_buttons.get("queue")
-        if queue_nav is not None:
-            queue_nav.setVisible(False)
-        # «Друзья» в левом меню: векторная иконка, открывает колонку друзей
+        for _hidden_key in ("queue", "playlists", "sources", "settings", "sync"):
+            _nb = self.nav_buttons.get(_hidden_key)
+            if _nb is not None:
+                _nb.setVisible(False)
+        # «Друзья» в левом меню сразу под «Профилем»: открывает отдельное окно друзей
         self.friends_btn = QPushButton("   Друзья")
         self.friends_btn.setObjectName("nav")
-        self.friends_btn.setToolTip("Колонка «Друзья» — во вкладке «Профиль»")
+        self.friends_btn.setToolTip("Список друзей и приглашения")
         self.friends_btn.setIconSize(QSize(15, 15))
-        self.friends_btn.clicked.connect(lambda: self.select("profile"))
+        self.friends_btn.clicked.connect(self._open_friends_window)
         self.friends_btn.setIcon(self._friends_nav_icon())
-        sl.insertWidget(2 + len(self.page_order), self.friends_btn)
+        sl.insertWidget(3, self.friends_btn)
         sl.insertStretch(3 + len(self.page_order), 1)
         # Кастомные сервисы — в пустующей нижней части левой колонки
         self.services = service_ui.ServiceManager(self)
@@ -362,6 +363,13 @@ class MainWindow(QMainWindow):
         self.pages[key] = page
         self.page_order.append((key, title, mark, page))
         self.stack.addWidget(page)
+
+    def _open_friends_window(self):
+        prof = self.pages.get("profile")
+        if prof is not None and hasattr(prof, "open_friends_hub"):
+            prof.open_friends_hub()
+        else:
+            self.select("profile")
 
     def select(self, key):
         page = self.pages.get(key)

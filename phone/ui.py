@@ -35,24 +35,23 @@ except ImportError:
 # Профиль → «Моя музыка» (см. _profile_section_controls и _tab_player).
 # Маршрут "player" сохранён внутренне для совместимости вызовов.
 TABS = [
+    ("profile", "Профиль", "☥"),
+    ("friends", "Друзья", "👥"),
+    ("feed", "Лента", "◌"),
     ("search", "Поиск", "⌕"),
     ("history", "История", "☾"),
-    ("prefs", "Вкусы", "⚙"),
-    ("playlists", "Плейлисты", "≡"),
-    ("profile", "Профиль", "☥"),
-    ("feed", "Лента", "◌"),
     ("services", "Сервисы", "❖"),
-    ("sync", "Синхронизация", "⇄"),
 ]
 
 # Иконки нижней навигации (Этап 7, мобильный режим < 700 px)
 TAB_ICONS = {
+    "profile": ft.Icons.PERSON,
+    "friends": ft.Icons.PEOPLE,
+    "feed": ft.Icons.DYNAMIC_FEED,
     "search": ft.Icons.SEARCH,
     "history": ft.Icons.HISTORY,
     "prefs": ft.Icons.TUNE,
     "playlists": ft.Icons.LIBRARY_MUSIC,
-    "profile": ft.Icons.PERSON,
-    "feed": ft.Icons.DYNAMIC_FEED,
     "services": ft.Icons.APPS,
     "sync": ft.Icons.SYNC,
 }
@@ -880,6 +879,8 @@ class NocturneApp:
             return self._tab_history(st)
         if self.tab == "prefs":
             return self._tab_prefs()
+        if self.tab == "friends":
+            return [self._card_friends()]
         if self.tab == "profile":
             return self._tab_profile(st, q)
         if self.tab == "feed":
@@ -1683,6 +1684,15 @@ class NocturneApp:
 
     def _tab_prefs(self):
         t = self._colors()
+        sync_nav_card = self._card(ft.Column([
+            self._card_head(ft.Icons.SYNC, "Синхронизация устройств"),
+            ft.Row([
+                self._muted("Общий аккаунт по Wi-Fi с ПК: код сопряжения, история и плейлисты.",
+                            size=11, max_lines=2),
+                self._btn("⇄ Открыть", lambda e: self.switch_tab("sync"),
+                          tone="gold", height=36, text_size=11),
+            ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ], spacing=6), pad=13, border_color=hexrgba(t["gold"], 0.24))
         # Этап 10: переключатель тёмной/светлой (пергаментной) темы
         is_light = self._theme_mode == themes.LIGHT_MODE
         theme_card = self._card(ft.Column([
@@ -1783,9 +1793,12 @@ class NocturneApp:
         if self.profile_section == "analysis":
             return self._profile_analysis()
         if self.profile_section == "music":
-            # Задача 3: полноценный музыкальный раздел бывшей вкладки «Плеер»
-            # (now-playing, перемотка, очередь, ссылки) + библиотека «Моя музыка».
-            return list(self._tab_player(st, q)) + list(self._profile_music(st))
+            pl_bar = ft.Row([
+                self._btn("≡ Открыть плейлисты",
+                          lambda e: self._select_profile_section("playlists"),
+                          tone="gold", height=36, text_size=11, expand=True),
+            ], spacing=8)
+            return [pl_bar] + list(self._tab_player(st, q)) + list(self._profile_music(st))
         return self._profile_main(st, q)
 
     def _tab_profile(self, st, q):
@@ -3370,8 +3383,15 @@ class NocturneApp:
         genres = self._genres()
         artists = self._artists()
         queue_len = len(q.get("items") or [])
+        pr_data = store.load_profile()
+        cur_em = store.get_profile_emblem(pr_data.get("emblem"))
+        em_icon = (cur_em.get("icon") or "")
+        cur_status = str(pr_data.get("status") or "В сети")
+        cur_about = str(pr_data.get("about") or self.profile_bio or "")
         hero = self._card(ft.Column([
-            self._section("Профиль"),
+            self._section("Профиль",
+                          trailing=self._btn("⚙ Настройки", lambda e: self.switch_tab("prefs"),
+                                             tone="gold", height=32, text_size=11)),
             ft.Row([
                 ft.Container(
                     content=ft.Text(self.profile_rune, size=32, color=t["gold"],
@@ -3387,15 +3407,16 @@ class NocturneApp:
                 ),
                 ft.Column([
                     ft.Row([
+                        *([ft.Text(em_icon, size=18, color=t["gold"], no_wrap=True)] if em_icon else []),
                         ft.Text(self._profile_display_name(), size=17,
                                 weight=ft.FontWeight.W_700, color=t["bone"],
                                 max_lines=1, expand=True,
                                 overflow=ft.TextOverflow.ELLIPSIS),
                         self._badge_row(),
                     ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                    self._muted(self._profile_display_bio(), size=12, max_lines=2),
-                    ft.Text(f"Тема: {self._theme_name()} • Nocturne", size=11,
-                            color=hexrgba(t["gold"], 0.9), max_lines=1),
+                    ft.Text(f"● {cur_status}", size=11, color=t["gold"], max_lines=1),
+                    self._muted(cur_about or "Добавь описание профиля (до 5000 символов)",
+                                size=12, max_lines=4),
                 ], spacing=4, expand=True),
             ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             ft.Row([
@@ -3428,6 +3449,63 @@ class NocturneApp:
             self._btn("Сохранить имя", self._on_save_name, tone="primary",
                       height=40, expand=True, text_size=12),
         ], spacing=9), pad=14))
+
+        # Статус, значок профиля (бесплатные / Hollow Smile) и описание (до 5000 символов)
+        def _set_st(val):
+            p = store.load_profile()
+            p["status"] = str(val or "В сети")[:80]
+            store.save_profile(p)
+            self.redraw()
+
+        def _set_em(eid):
+            p = store.load_profile()
+            p["emblem"] = eid
+            store.save_profile(p)
+            self.toast("Значок профиля обновлён")
+            self.redraw()
+
+        def _save_bio():
+            p = store.load_profile()
+            txt = str(getattr(self, "_bio_draft", cur_about))[:store.ABOUT_MAX_LEN]
+            p["about"] = txt
+            store.save_profile(p)
+            self.profile_bio = txt
+            self.toast("Описание профиля сохранено")
+            self.redraw()
+
+        st_chips = [
+            self._btn(f"{s['icon']} {s['label']}", lambda e, lbl=s["label"]: _set_st(lbl),
+                      tone="gold" if cur_status == s["label"] else "muted",
+                      height=32, text_size=11)
+            for s in store.PROFILE_STATUSES
+        ]
+        em_chips = [
+            self._btn(f"{em['icon']} {em['title']}" if em["icon"] else em["title"],
+                      lambda e, k=eid: _set_em(k),
+                      tone="gold" if (pr_data.get("emblem") or "none") == eid else "muted",
+                      height=32, text_size=11)
+            for eid, em in store.PROFILE_EMBLEMS.items()
+        ]
+        bio_val = str(getattr(self, "_bio_draft", cur_about))[:store.ABOUT_MAX_LEN]
+        out.append(self._card(ft.Column([
+            self._section("Статус, значок и описание"),
+            self._muted("Статус в сети:", size=11),
+            ft.Row(st_chips, spacing=6, scroll=ft.ScrollMode.AUTO),
+            self._muted("Значок профиля (бесплатные и персонаж Hollow Smile):", size=11),
+            ft.Row(em_chips, spacing=6, scroll=ft.ScrollMode.AUTO),
+            self._muted(f"О себе ({len(bio_val)} / {store.ABOUT_MAX_LEN}):", size=11),
+            ft.TextField(
+                value=bio_val,
+                multiline=True,
+                min_lines=3,
+                max_lines=6,
+                max_length=store.ABOUT_MAX_LEN,
+                hint_text="Расскажи о себе, музыке и интересах (до 5000 символов)…",
+                on_change=lambda e: setattr(self, "_bio_draft", (e.control.value or "")[:store.ABOUT_MAX_LEN]),
+            ),
+            self._btn("Сохранить описание", lambda e: _save_bio(),
+                      tone="primary", height=38, expand=True, text_size=12),
+        ], spacing=8), pad=14))
 
         # Этап 13: тематические значки верификации
         badge_children = [
@@ -4426,7 +4504,9 @@ class NocturneApp:
         device_name = os.environ.get("NOCTURNE_DEVICE_NAME", "Телефон Nocturne")
         state_text = "Подключено к " + (cfg_url or "ПК") if connected else "Не подключено"
         children = [
-            self._section("Синхронизация с ПК"),
+            self._section("Синхронизация с ПК",
+                          trailing=self._btn("← Настройки", lambda e: self.switch_tab("prefs"),
+                                             tone="muted", height=32, text_size=11)),
             self._muted(
                 "Подключи телефон к той же Wi-Fi сети, что и ПК. На ПК открой вкладку «Синхронизация» и введи 6-значный код здесь.",
                 size=12, max_lines=4),

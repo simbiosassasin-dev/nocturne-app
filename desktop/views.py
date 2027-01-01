@@ -699,6 +699,18 @@ class SettingsPage(BasePage):
     def __init__(self, sig):
         super().__init__(sig)
         self.header("Оформление и предпочтения")
+        self.layout_.addWidget(label("СИНХРОНИЗАЦИЯ УСТРОЙСТВ", "gold"))
+        sync_card = card()
+        sync_lay = QHBoxLayout(sync_card)
+        sync_lay.addWidget(label(
+            "Общий аккаунт по локальной сети: код сопряжения с телефоном, история, плейлисты и источники.",
+            "muted", True
+        ), 1)
+        self.open_sync_btn = QPushButton("⇄ Открыть синхронизацию")
+        self.open_sync_btn.clicked.connect(self._open_sync_page)
+        sync_lay.addWidget(self.open_sync_btn)
+        self.layout_.addWidget(sync_card)
+
         self.layout_.addWidget(label("ТЕМА", "gold"))
         th = QHBoxLayout()
         self.theme_cards = {}
@@ -908,6 +920,12 @@ class SettingsPage(BasePage):
 
 # --- Синхронизация ---
 
+    def _open_sync_page(self):
+        win = self.window()
+        if win is not None and hasattr(win, "select"):
+            win.select("sync")
+
+
 class SyncPage(BasePage):
     title = "Синхронизация"
 
@@ -917,6 +935,12 @@ class SyncPage(BasePage):
         self.worker = None
         self.header("Общий аккаунт по домашней сети",
                     "История · плейлисты · источники · статистика")
+        back_row = QHBoxLayout()
+        self.back_settings_btn = QPushButton("← Назад в Настройки")
+        self.back_settings_btn.clicked.connect(lambda: self.window().select("settings") if hasattr(self.window(), "select") else None)
+        back_row.addWidget(self.back_settings_btn)
+        back_row.addStretch(1)
+        self.layout_.addLayout(back_row)
         top = QHBoxLayout()
         srv = card()
         sl = QVBoxLayout(srv)
