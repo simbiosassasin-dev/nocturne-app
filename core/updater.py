@@ -14,15 +14,8 @@ API_RELEASES = "https://" + "api" + chr(46) + "github" + chr(46) + "com/repos/" 
 
 
 def current_platform_asset():
-    """Возвращает имя файла установщика для текущей ОС."""
-    if hasattr(sys, "getandroidapilevel") or "ANDROID_ROOT" in os.environ:
-        return "Nocturne.apk"
-    sys_name = platform.system().lower()
-    if sys_name == "windows":
-        return "Nocturne-Setup-x64.exe"
-    if sys_name == "linux":
-        return "nocturne_amd64.deb"
-    return "Nocturne-Setup-x64.exe"
+    """Возвращает только имя APK-файла для списка обновлений."""
+    return "Nocturne.apk"
 
 
 def installed_build_info():
