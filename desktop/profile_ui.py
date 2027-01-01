@@ -705,9 +705,10 @@ class FriendsHubDialog(QDialog):
             def lookup_and_send():
                 found = sync_mod.lookup_friend_by_short_id(short_id)
                 if not found or not found.get("code"):
-                    self.status_lbl.setText(f"Пользователь {short_id} не найден в сети (попросите длинный код)")
+                    QTimer.singleShot(0, lambda: self.status_lbl.setText(
+                        f"Пользователь {short_id} не найден в Wi-Fi (проверьте, что оба в одной сети)"))
                     return
-                self._submit_invite_code(found["code"])
+                QTimer.singleShot(0, lambda c=found["code"]: self._submit_invite_code(c))
             threading.Thread(target=lookup_and_send, daemon=True).start()
             return
         self._submit_invite_code(raw)

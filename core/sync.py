@@ -117,44 +117,88 @@ def deliver_friend_request(base_url, envelope, timeout=8):
 
 
 
-def lookup_friend_by_short_id(short_id, extra_urls=None, timeout=2.5):
-    """Ищет узел по короткому Nocturne ID (NCT-XXXX-XXXX) в локальной сети и по известным адресам."""
+def _subnet_candidate_urls(ports):
+    """Формирует список http://IP:PORT для текущей /24 подсети."""
+    urls = []
+    try:
+        lip = local_ip()
+        parts = lip.split(".")
+        if len(parts) == 4 and parts[0] != "127":
+            prefix = ".".join(parts[:3])
+            for i in range(1, 255):
+                host = f"{prefix}.{i}"
+                if host == lip:
+                    continue
+                for pt in ports:
+                    urls.append(f"http://{host}:{pt}")
+    except Exception:
+        pass
+    return urls
+
+
+def lookup_friend_by_short_id(short_id, extra_urls=None, timeout=1.5):
+    """Ищет узел по короткому Nocturne ID (NCT-XXXX-XXXX) в локальной сети (UDP + быстрый скан подсети)."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     norm = friends.normalize_short_id(short_id)
     if not norm:
         return None
     if norm == friends.my_short_id():
         return {"error": "self"}
-    urls = []
-    for u in (extra_urls or []):
-        u = str(u or "").strip().rstrip("/")
-        if u and u not in urls:
-            urls.append(u)
-    try:
-        for item in discover(timeout=1.1):
-            u = str(item.get("url") or "").rstrip("/")
-            if u and u not in urls:
-                urls.append(u)
-    except Exception:
-        pass
+
+    cfg = {}
     try:
         cfg = load_config()
-        su = str(cfg.get("server_url") or "").rstrip("/")
-        if su and su not in urls:
-            urls.append(su)
     except Exception:
         pass
+    my_port = int(cfg.get("port") or DEFAULT_PORT)
+    ports = []
+    for pt in (my_port, DEFAULT_PORT, 18751, 8750):
+        if pt not in ports:
+            ports.append(pt)
+
+    priority_urls = []
+    for u in (extra_urls or []):
+        u = str(u or "").strip().rstrip("/")
+        if u and u not in priority_urls:
+            priority_urls.append(u)
+    su = str(cfg.get("server_url") or "").rstrip("/")
+    if su and su not in priority_urls:
+        priority_urls.append(su)
+    try:
+        for item in discover(timeout=0.8):
+            u = str(item.get("url") or "").rstrip("/")
+            if u and u not in priority_urls:
+                priority_urls.append(u)
+    except Exception:
+        pass
+
     q = urllib.parse.urlencode({"id": norm})
-    for base in urls:
+
+    def _probe(base, t_out):
         try:
             req = urllib.request.Request(f"{base}/friend/lookup?{q}", method="GET")
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=t_out) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 if data.get("ok") and data.get("code"):
                     return data
         except Exception:
-            continue
-    return None
+            pass
+        return None
 
+    for base in priority_urls:
+        res = _probe(base, timeout)
+        if res:
+            return res
+
+    candidates = [u for u in _subnet_candidate_urls(ports) if u not in priority_urls]
+    if candidates:
+        with ThreadPoolExecutor(max_workers=64) as pool:
+            futs = [pool.submit(_probe, u, 0.45) for u in candidates]
+            for fut in as_completed(futs):
+                res = fut.result()
+                if res:
+                    return res
+    return None
 
 class SyncServer:
     def __init__(self, cfg=None):
