@@ -580,8 +580,8 @@ class MainWindow(QMainWindow):
         но не меньше 740 px — чтобы десктопная версия vk.ru помещалась
         без горизонтального скролла."""
         sw = max(self.right_splitter.width(), self.width() - 220)
-        want = max(int(self.width() * 0.52), 740)
-        cap = sw - 380
+        want = max(int(self.width() * 0.56), 830)
+        cap = sw - 340
         if cap < 360:
             cap = int(sw * 0.55)
         return max(360, min(want, cap))
