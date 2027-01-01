@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
-from core import assets_registry as ar, store
+from core import assets_registry as ar, guide as guide_mod, store
 from desktop import anim
 from desktop.avatar_ui import Avatar
 from desktop.contacts import (FRIENDS, GUIDE_STICKERS, chat_title, friend,
@@ -553,7 +553,7 @@ class ChatPage(BasePage):
             "sticker": None,
         })
         if self.fid == "guide":
-            QTimer.singleShot(900, self._guide_reply)
+            QTimer.singleShot(250, lambda t=text: self._guide_reply(t))
 
     def send_sticker(self, pack, sid):
         """Отправка стикера (из поповера) в текущий диалог."""
@@ -579,17 +579,48 @@ class ChatPage(BasePage):
             return
         self.send_sticker(pack, sid)
 
-    def _guide_reply(self):
-        pack, sid = GUIDE_STICKERS[self._guide_idx % len(GUIDE_STICKERS)]
+    def _guide_reply(self, user_text=""):
+        idx = self._guide_idx
         self._guide_idx += 1
-        self._anim_last = True
-        self._append("guide", {
-            "id": uuid.uuid4().hex[:12],
-            "ts": int(time.time()),
-            "me": False,
-            "text": "",
-            "sticker": {"pack": pack, "id": sid},
-        })
+        try:
+            history = list(store.load_profile().get("chats", {}).get("guide") or [])
+        except Exception:
+            history = []
+
+        if self.fid == "guide":
+            self.thread_status.setText("печатает…")
+
+        import threading
+        def worker():
+            res = guide_mod.generate_reply(user_text, history=history, idx=idx)
+            def finish():
+                if self.fid == "guide":
+                    self.thread_status.setText(
+                        "В сети · ИИ-собеседник" if res.get("online") else "Офлайн · шаблонные ответы"
+                    )
+                txt_out = str(res.get("text") or "").strip()
+                stk = res.get("sticker")
+                if txt_out:
+                    self._anim_last = True
+                    self._append("guide", {
+                        "id": uuid.uuid4().hex[:12],
+                        "ts": int(time.time()),
+                        "me": False,
+                        "text": txt_out,
+                        "sticker": None,
+                    })
+                if stk:
+                    self._anim_last = True
+                    self._append("guide", {
+                        "id": uuid.uuid4().hex[:12],
+                        "ts": int(time.time()),
+                        "me": False,
+                        "text": "",
+                        "sticker": {"pack": stk[0], "id": stk[1]},
+                    })
+            QTimer.singleShot(0, finish)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     # --- Отрисовка ленты сообщений ---
 
