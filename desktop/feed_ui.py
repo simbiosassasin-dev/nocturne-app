@@ -15,8 +15,10 @@
 import os
 import time
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget,
@@ -268,6 +270,29 @@ class StoryViewerDialog(QFrame):
         self.image_lbl.setMinimumHeight(220)
         self.image_lbl.setWordWrap(True)
         st_l.addWidget(self.image_lbl, 1)
+
+        # Задача 4: видео-история (QMediaPlayer + QVideoWidget, тот же stage).
+        self.video_widget = QVideoWidget()
+        self.video_widget.setMinimumHeight(220)
+        self.video_widget.hide()
+        st_l.addWidget(self.video_widget, 1)
+        self.audio_output = QAudioOutput()
+        self.audio_output.setMuted(True)   # автоплей без звука; пользователь включает
+        self.player = QMediaPlayer(self)
+        self.player.setAudioOutput(self.audio_output)
+        self.player.setVideoOutput(self.video_widget)
+        self.player.positionChanged.connect(self._on_video_position)
+        self.player.mediaStatusChanged.connect(self._on_video_status)
+        self._video_duration = 0
+        self._is_video = False
+        self.btn_video_mute = QPushButton("🔇")
+        self.btn_video_mute.setObjectName("chip")
+        self.btn_video_mute.setToolTip("Включить/выключить звук видео")
+        self.btn_video_mute.setFixedWidth(44)
+        self.btn_video_mute.clicked.connect(self._toggle_video_mute)
+        self.btn_video_mute.hide()
+        head.insertWidget(head.indexOf(self.btn_close), self.btn_video_mute)
+
         self.sticker_lbl = QLabel()
         self.sticker_lbl.setAlignment(Qt.AlignCenter)
         st_l.addWidget(self.sticker_lbl)
@@ -381,8 +406,27 @@ class StoryViewerDialog(QFrame):
         self.track_lbl.setText(str(s.get("track_label") or ""))
 
         pm_path = str(s.get("image") or "")
-        self._image_pm = QPixmap(pm_path) if pm_path and os.path.isfile(pm_path) else QPixmap()
-        self._refresh_image_pixmap()
+        is_video = s.get("media_type") == "video" or feed.is_video_path(pm_path)
+        self._is_video = bool(is_video and pm_path and os.path.isfile(pm_path))
+        # Сначала останавливаем предыдущее видео.
+        try:
+            self.player.stop()
+        except Exception:
+            pass
+        if self._is_video:
+            self.image_lbl.clear()
+            self.image_lbl.hide()
+            self.video_widget.show()
+            self.btn_video_mute.show()
+            self._video_duration = int(s.get("duration_ms") or 0)
+            self.player.setSource(QUrl.fromLocalFile(pm_path))
+            self.player.play()
+        else:
+            self.video_widget.hide()
+            self.btn_video_mute.hide()
+            self.image_lbl.show()
+            self._image_pm = QPixmap(pm_path) if pm_path and os.path.isfile(pm_path) else QPixmap()
+            self._refresh_image_pixmap()
 
         st_pm = _sticker_pixmap(s.get("sticker"), 96)
         if not st_pm.isNull():
@@ -450,9 +494,32 @@ class StoryViewerDialog(QFrame):
     def is_running(self):
         return self.timer.isActive()
 
+    def _on_video_position(self, pos_ms):
+        if not getattr(self, "_is_video", False):
+            return
+        dur = int(self.player.duration() or self._video_duration or 0)
+        if dur > 0:
+            self.progress.setValue(int(max(0, min(dur, pos_ms)) / dur * 1000))
+
+    def _on_video_status(self, status):
+        if not getattr(self, "_is_video", False):
+            return
+        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            if not self.next_story():
+                self.closed_by_end = True
+                self.close()
+
+    def _toggle_video_mute(self):
+        muted = not self.audio_output.isMuted()
+        self.audio_output.setMuted(muted)
+        self.btn_video_mute.setText("🔇" if muted else "🔊")
+
     def _tick(self):
         if self.current_story is None:
             self.timer.stop()
+            return
+        if getattr(self, "_is_video", False):
+            # Прогресс и автопереход видео ведутся сигналами QMediaPlayer.
             return
         self.elapsed_ms += self.timer.interval()
         frac = min(1.0, self.elapsed_ms / float(max(1, self.duration_ms)))
@@ -512,12 +579,21 @@ class StoryViewerDialog(QFrame):
             return
         super().keyPressEvent(ev)
 
+    def _stop_video(self):
+        try:
+            self.player.stop()
+            self.player.setSource(QUrl())
+        except Exception:
+            pass
+
     def closeEvent(self, ev):
         self.stop_timer()
+        self._stop_video()
         super().closeEvent(ev)
 
     def close(self):
         self.stop_timer()
+        self._stop_video()
         return super().close()
 
     def setModal(self, _modal):
@@ -622,8 +698,10 @@ class StoryComposerDialog(QDialog):
 
     def pick_image(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Картинка для истории", "",
-            "Изображения (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;Все файлы (*)")
+            self, "Фото или видео для истории", "",
+            "Медиа (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.mp4 *.mov *.webm *.mkv);;"
+            "Изображения (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;"
+            "Видео (*.mp4 *.mov *.webm *.mkv);;Все файлы (*)")
         if path:
             self.set_image(path)
 
@@ -645,18 +723,22 @@ class StoryComposerDialog(QDialog):
 
     def _update_preview(self):
         pm = QPixmap()
-        if self.image_path and os.path.isfile(self.image_path):
+        is_video = feed.is_video_path(self.image_path)
+        if self.image_path and os.path.isfile(self.image_path) and not is_video:
             raw = QPixmap(self.image_path)
             if not raw.isNull():
                 pm = raw.scaled(320, 160, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         st_pm = _sticker_pixmap(self.sticker, 110)
-        if pm.isNull() and not st_pm.isNull():
+        if pm.isNull() and not st_pm.isNull() and not is_video:
             pm = st_pm
         if not pm.isNull():
             self.preview_lbl.setPixmap(pm)
         else:
             self.preview_lbl.setPixmap(QPixmap())
-            self.preview_lbl.setText("Фото не выбрано — можно опубликовать текст со стикером")
+            if is_video:
+                self.preview_lbl.setText("🎬 Видео выбрано — будет опубликовано как видео-история")
+            else:
+                self.preview_lbl.setText("Фото/видео не выбрано — можно текст со стикером")
 
     def publish(self, image_path=None, text=None, sticker="keep", track="keep"):
         img = self.image_path if image_path is None else image_path
@@ -666,12 +748,14 @@ class StoryComposerDialog(QDialog):
             tr = feed.current_track() if self.track_check.isChecked() else None
         else:
             tr = track
+        media_type = "video" if (img and feed.is_video_path(img)) else None
         try:
             s = feed.create_story(
                 image_path=img or None, text=txt or "", sticker=st,
-                track=tr, include_track=bool(tr and track == "keep"))
-        except ValueError as exc:
-            self.status_lbl.setText(str(exc))
+                track=tr, include_track=bool(tr and track == "keep"),
+                media_type=media_type)
+        except (ValueError, OSError) as exc:
+            self.status_lbl.setText(str(exc)[:160])
             return None
         self.created_story = s
         self.status_lbl.setText("История опубликована на 24 часа ✓")

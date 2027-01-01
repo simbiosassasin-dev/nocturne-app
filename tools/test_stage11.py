@@ -527,7 +527,7 @@ def run_flet_tree():
     # 5b. PickFiles action + on_result маршрутизация
     # =======================================================================
     expected = {
-        "story_image": (ft.FilePickerFileType.IMAGE, False, True),
+        "story_image": (ft.FilePickerFileType.MEDIA, False, True),
         "feed_image": (ft.FilePickerFileType.IMAGE, False, True),
         "post_image": (ft.FilePickerFileType.IMAGE, False, True),
         "music": (ft.FilePickerFileType.AUDIO, True, False),

@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -43,6 +44,11 @@ STORY_MAX_COUNT = STORY_MAX_PER_USER   # алиасы для читаемост�
 MAX_STORIES_PER_USER = STORY_MAX_PER_USER
 STORY_MAX_TEXT = 220                   # короткий текст истории
 STORY_VIEW_MS = 5000                   # длительность показа истории в просмотрщике
+
+# Этап 12, Задача 4: видео-истории. Видео не сжимается через Pillow и не
+# встраивается в P2P-пакет (слишком велико) — хранится как локальный медиафайл.
+STORY_VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv")
+STORY_VIDEO_MAX_BYTES = 60 * 1024 * 1024   # локальный лимит ролика ~60 МБ
 
 POST_IMAGE_MAX_BYTES = 1_200_000       # 1.2 МБ (< 1.2*1024*1024 и <= 1 200 000)
 POST_MAX_IMAGE_BYTES = POST_IMAGE_MAX_BYTES
@@ -406,6 +412,74 @@ def save_compressed(src, directory, stem, max_side=STORY_MAX_SIDE,
     return target, w, h, len(data)
 
 
+def is_video_path(path):
+    """Проверяет расширение видеофайла истории (регистр не важен)."""
+    p = str(path or "").split("?", 1)[0]
+    return p.lower().endswith(STORY_VIDEO_EXTS)
+
+
+def save_video_media(src, directory, stem, max_bytes=STORY_VIDEO_MAX_BYTES):
+    """Безопасно копирует видеоролик в медиакаталог, сохраняя реальное расширение.
+
+    Видео НЕ проходит через Pillow. Возвращает (path, 0, 0, size) в формате,
+    совместимом с save_compressed. Бросает ValueError при отсутствии файла или
+    превышении локального лимита размера.
+    """
+    src_path = str(src or "")
+    if not src_path or not os.path.isfile(src_path):
+        # возможно bytes-контент — сохраняем с .mp4 по умолчанию
+        if isinstance(src, (bytes, bytearray)):
+            data = bytes(src)
+            ext = _guess_video_ext(data) or ".mp4"
+        else:
+            raise ValueError("Видеофайл не найден")
+    else:
+        ext = os.path.splitext(src_path)[1].lower()
+        if ext not in STORY_VIDEO_EXTS:
+            ext = _guess_video_ext(open(src_path, "rb").read(32)) or ".mp4"
+        data = None
+    os.makedirs(directory, exist_ok=True)
+    safe_stem = re.sub(r"[^0-9A-Za-z_.-]", "_", str(stem))[:90] or "story_video"
+    target = os.path.join(directory, f"{safe_stem}{ext}")
+    tmp = target + f".tmp.{os.getpid()}.{uuid.uuid4().hex[:6]}"
+    if data is None:
+        size = os.path.getsize(src_path)
+        if size > max_bytes:
+            raise ValueError(f"Видео слишком большое: {size // (1024*1024)} МБ "
+                             f"(лимит {max_bytes // (1024*1024)} МБ)")
+        with open(src_path, "rb") as fi, open(tmp, "wb") as fo:
+            shutil.copyfileobj(fi, fo, length=1024 * 1024)
+    else:
+        if len(data) > max_bytes:
+            raise ValueError("Видео слишком большое")
+        with open(tmp, "wb") as fo:
+            fo.write(data)
+        size = len(data)
+    os.replace(tmp, target)
+    now = time.time()
+    try:
+        os.utime(target, (now, now))
+    except OSError:
+        pass
+    return target, 0, 0, size
+
+
+def _guess_video_ext(head):
+    """Определяет видео-контейнер по магическим байтам (минимально)."""
+    b = bytes(head or b"")[:32]
+    if b[4:12] == b"ftypmp42" or b[4:11] == b"ftypisom" or b[4:8] == b"ftyp":
+        # ftyp-бренд может быть mp4/mov; .mov тоже принимается плеерами как mp4.
+        brand = b[8:12]
+        if brand in (b"qt  ",):
+            return ".mov"
+        return ".mp4"
+    if b[:4] == b"\x1aE\xdf\xa3":
+        return ".webm" if b"webm" in b else ".mkv"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return ".webm"
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Метаданные трека и стикеры (без аудиофайлов!)
 # ---------------------------------------------------------------------------
@@ -567,14 +641,29 @@ def create_story(image_path=None, text="", sticker=None, track=None,
 
     sid = uuid.uuid4().hex[:12]
     image_file, w, h, fsize = "", 0, 0, 0
+    # Задача 4: видео-история сохраняется как есть (без Pillow). media_type
+    # можно передать явно; иначе определяем по расширению/магическим байтам.
+    media_type = str(kw.get("media_type") or "").lower()
+    if image_path and not media_type:
+        media_type = "video" if is_video_path(image_path) else "image"
+    if media_type not in ("video", "image"):
+        media_type = "image"
+    duration_ms = int(kw.get("duration_ms") or 0)
     if image_path:
         directory = paths.FEED_MEDIA if aid == MY_AUTHOR_ID else paths.FEED_CACHE
-        try:
-            image_file, w, h, fsize = save_compressed(
-                image_path, directory, f"story_{aid}_{sid}",
-                STORY_MAX_SIDE, STORY_MAX_BYTES)
-        except ValueError as exc:
-            raise ValueError("Не удалось сжать картинку истории: " + str(exc)[:120])
+        if media_type == "video":
+            try:
+                image_file, w, h, fsize = save_video_media(
+                    image_path, directory, f"story_{aid}_{sid}")
+            except ValueError as exc:
+                raise ValueError("Не удалось сохранить видео истории: " + str(exc)[:140])
+        else:
+            try:
+                image_file, w, h, fsize = save_compressed(
+                    image_path, directory, f"story_{aid}_{sid}",
+                    STORY_MAX_SIDE, STORY_MAX_BYTES)
+            except ValueError as exc:
+                raise ValueError("Не удалось сжать картинку истории: " + str(exc)[:120])
 
     tr = _sanitize_track(track) if track is not None else (
         current_track() if include_track and aid == MY_AUTHOR_ID else None)
@@ -594,9 +683,11 @@ def create_story(image_path=None, text="", sticker=None, track=None,
         "ttl": STORY_TTL,
         "expires": now + STORY_TTL,
         "text": text_clean,
-        "image": image_file,                 # локальный путь к сжатой картинке
+        "media_type": media_type if image_file else "image",
+        "image": image_file,                 # локальный путь к картинке/видео
         "width": w,
         "height": h,
+        "duration_ms": duration_ms,
         "image_bytes": fsize,
         "sticker": st,                       # опциональный стикер Hollow Smile
         "track": tr,                         # метаданные трека (без аудиофайла)
@@ -1337,6 +1428,8 @@ def _wire_story(s):
         "ts": int(s.get("ts") or 0),
         "ttl": STORY_TTL,
         "text": str(s.get("text") or "")[:STORY_MAX_TEXT],
+        "media_type": "video" if (s.get("media_type") == "video"
+                                  or is_video_path(s.get("image"))) else "image",
         "sticker": _normalize_sticker(s.get("sticker")),
         "track": _sanitize_track(s.get("track")),
         "replies": [
@@ -1348,7 +1441,10 @@ def _wire_story(s):
         ],
     }
     img = s.get("image")
-    if img and os.path.isfile(img):
+    # Видео не встраиваем в P2P-пакет (ролики большие): история уходит как
+    # текстовая/стикерная метка media_type=video без image_b64.
+    is_video = out["media_type"] == "video"
+    if img and os.path.isfile(img) and not is_video:
         try:
             raw = open(img, "rb").read()
             if len(raw) > STORY_MAX_BYTES:
@@ -1618,7 +1714,10 @@ def ingest_sync_packet(packet, sender_id=None, token="", friend_id=None,
                     "author": str(ws.get("author") or sender_author_default)[:80],
                     "ts": ts, "ttl": STORY_TTL, "expires": ts + STORY_TTL,
                     "text": text, "image": img_file, "width": w, "height": h,
-                    "image_bytes": fsize, "sticker": st, "track": tr,
+                    "image_bytes": fsize,
+                    "media_type": str(ws.get("media_type") or "image"),
+                    "duration_ms": int(ws.get("duration_ms") or 0),
+                    "sticker": st, "track": tr,
                     "track_label": label, "listening": label,
                     "reactions": dict(existing.get("reactions") or {}) if existing else {},
                     "replies": list(existing.get("replies") or []) if existing else [],

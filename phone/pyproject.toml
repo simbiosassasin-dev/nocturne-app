@@ -5,6 +5,11 @@ description = "Nocturne — музыка, поиск, очередь, стати
 dependencies = [
     "flet==1.2.0",
     "flet-audio==1.2.0",
+    # Видео-истории: воспроизведение (media_kit) и съёмка с камеры.
+    # Оба расширения версии 1.2.0 совпадают с flet; нативные Flutter-части
+    # (media_kit, camera) подтягиваются при flet build apk.
+    "flet-video==1.2.0",
+    "flet-camera==1.2.0",
     # Сжатие фото историй/постов в core/feed.py. Flet/serious_python находит
     # Android-wheels Pillow на https://pypi.flet.dev (cp314, arm64-v8a и др.).
     # На случай отсутствия/сбоя нативного Pillow в core/feed.py есть fallback
@@ -34,3 +39,6 @@ adaptive_icon_background = "#090705"
 "android.permission.ACCESS_NETWORK_STATE" = true
 "android.permission.WAKE_LOCK" = true
 "android.permission.FOREGROUND_SERVICE" = true
+# Задача 4: съёмка фото/видео истории с камеры + звук видео.
+"android.permission.CAMERA" = true
+"android.permission.RECORD_AUDIO" = true

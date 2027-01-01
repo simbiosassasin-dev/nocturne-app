@@ -273,7 +273,7 @@ class NocturneApp:
         self.feed_image = None
         self.feed_sticker = None
         self.story_form_open = False
-        self.story_image = None
+        self.story_image = None; self.story_media_type = "image"
         self.story_text_draft = ""
         self.story_sticker = None
         self.story_track_on = True
@@ -1890,10 +1890,192 @@ class NocturneApp:
         except Exception:
             return None
 
+    # --- Этап 12, Задача 4: видео-истории и камера ---
+
+    def _story_media_flet(self, story, height=360):
+        """Картинка → ft.Image; видео → flet_video.Video (или аккуратный fallback)."""
+        s = story or {}
+        path = str(s.get("image") or "")
+        is_video = s.get("media_type") == "video" or feed.is_video_path(path)
+        if is_video and path:
+            return self._story_video_flet(path, height=height)
+        return self._flet_image(path, height=height, fit=ft.BoxFit.CONTAIN)
+
+    def _story_video_flet(self, path, height=360):
+        t = self._colors()
+        fallback = ft.Container(
+            content=ft.Column([
+                ft.Text("🎬 Видео-история", size=14, weight=ft.FontWeight.W_700,
+                        color=t["gold"]),
+                ft.Text(os.path.basename(path), size=9, color=t["ash"], max_lines=1,
+                        overflow=ft.TextOverflow.ELLIPSIS),
+                ft.Text("Видеоплеер недоступен в этой сборке", size=9, color=t["ash"]),
+            ], spacing=4, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+            height=height, alignment=ft.Alignment(0, 0), border_radius=12,
+            bgcolor=hexrgba(t["panel2"], 0.7), padding=12)
+        try:
+            import flet_video as fv
+        except Exception:
+            return fallback
+        try:
+            video = fv.Video(
+                playlist=[fv.VideoMedia(resource=path)],
+                autoplay=True, muted=True, volume=0,
+                fit=ft.BoxFit.CONTAIN, height=height, controls=True)
+            self._story_video_ctl = video
+
+            def toggle_mute(e, v=video, btn=None):
+                try:
+                    v.muted = not bool(getattr(v, "muted", True))
+                    v.volume = 0 if v.muted else 100
+                    v.update()
+                    if e is not None and getattr(e, "control", None) is not None:
+                        e.control.icon = (ft.Icons.VOLUME_OFF if v.muted
+                                          else ft.Icons.VOLUME_UP)
+                        e.control.update()
+                except Exception:
+                    pass
+
+            mute = ft.IconButton(ft.Icons.VOLUME_OFF, icon_color=t["gold"],
+                                 icon_size=20, tooltip="Звук видео",
+                                 on_click=toggle_mute)
+            return ft.Column([video, ft.Row([mute], alignment=ft.MainAxisAlignment.END)],
+                             spacing=2)
+        except Exception:
+            return fallback
+
+    async def _video_stop_async(self):
+        v = getattr(self, "_story_video_ctl", None)
+        if v is None:
+            return
+        for meth in ("pause", "stop"):
+            try:
+                r = getattr(v, meth)()
+                if asyncio.iscoroutine(r):
+                    await r
+            except Exception:
+                pass
+        self._story_video_ctl = None
+
+    def _stop_story_video(self):
+        try:
+            self.page.run_task(self._video_stop_async)
+        except Exception:
+            self._story_video_ctl = None
+
+    def _save_captured_media(self, data, ext):
+        if not data:
+            return None
+        try:
+            d = os.path.join(paths.home_dir(), "picked")
+            os.makedirs(d, exist_ok=True)
+            fp = os.path.join(d, f"camera_{int(time.time()*1000)}.{ext}")
+            with open(fp, "wb") as f:
+                f.write(bytes(data))
+            return fp
+        except Exception:
+            return None
+
+    def _close_camera_story(self, e=None):
+        host = getattr(self, "_camera_overlay", None)
+        if host is not None:
+            try:
+                self.page.overlay.remove(host)
+                self.page.update()
+            except Exception:
+                pass
+        self._camera_overlay = None
+        self._camera_ctl = None
+
+    def _open_camera_story(self, e=None):
+        """Съёмка фото/видео с камеры устройства (flet-camera + Android intent).
+
+        Если расширение камеры не собрано/недоступно — честный fallback с
+        подсказкой выбрать файл из галереи (основной путь задачи).
+        """
+        try:
+            import flet_camera as fc
+        except Exception:
+            self.toast("Камера недоступна в этой сборке — используйте «Галерея»")
+            return
+        t = self._colors()
+        status = ft.Text("Камера…", size=11, color=t["ash"])
+        camera = None
+        try:
+            camera = fc.Camera()
+            self._camera_ctl = camera
+        except Exception as exc:
+            self.toast("Не удалось открыть камеру: " + str(exc)[:80])
+            return
+
+        def use_file(path, is_video):
+            if not path:
+                self.toast("Не удалось получить файл с камеры")
+                return
+            self.story_image = path
+            self.story_media_type = "video" if is_video else "image"
+            self._close_camera_story()
+            self.toast("Видео с камеры добавлено" if is_video else "Фото с камеры добавлено")
+            self._safe_redraw()
+
+        async def take_photo(e):
+            try:
+                data = await camera.take_picture()
+                use_file(self._save_captured_media(data, "jpg"), False)
+            except Exception as exc:
+                status.value = "Фото: " + str(exc)[:90]
+                try:
+                    status.update()
+                except Exception:
+                    pass
+
+        async def toggle_video(e):
+            try:
+                recording = getattr(self, "_camera_recording", False)
+                if not recording:
+                    await camera.start_video_recording()
+                    self._camera_recording = True
+                    e.control.text = "■ Стоп"
+                else:
+                    data = await camera.stop_video_recording()
+                    self._camera_recording = False
+                    use_file(self._save_captured_media(data, "mp4"), True)
+            except Exception as exc:
+                status.value = "Видео: " + str(exc)[:90]
+                try:
+                    status.update()
+                except Exception:
+                    pass
+
+        host = ft.Container(
+            left=0, top=0, right=0, bottom=0, bgcolor="#070506",
+            content=ft.Column([
+                ft.Row([
+                    ft.Text("📷 Камера истории", size=14, weight=ft.FontWeight.W_700,
+                            color=t["bone"], expand=True),
+                    self._icon_btn(ft.Icons.CLOSE, self._close_camera_story,
+                                   size=36, icon_size=18),
+                ]),
+                ft.Container(content=camera, expand=True, border_radius=14,
+                             clip_behavior=ft.ClipBehavior.ANTI_ALIAS),
+                status,
+                ft.Row([
+                    self._btn("📸 Фото", take_photo, tone="gold", height=42, expand=True),
+                    self._btn("🎥 Видео", toggle_video, tone="primary", height=42, expand=True),
+                ], spacing=8),
+            ], spacing=8),
+            padding=14)
+        self._camera_overlay = host
+        try:
+            self.page.overlay.append(host)
+            self.page.update()
+        except Exception:
+            pass
+
     def _feed_open_story_form(self, e=None):
         self.story_form_open = not getattr(self, "story_form_open", False)
         if not self.story_form_open:
-            self.story_image = None
+            self.story_image = None; self.story_media_type = "image"
         self._safe_redraw()
 
     def _feed_close_story_form(self, e=None):
@@ -1984,14 +2166,18 @@ class NocturneApp:
         if include_track is None:
             include_track = bool(getattr(self, "story_track_on", True))
         tr = track if track is not None else (feed.current_track() if include_track else None)
+        media_type = str(getattr(self, "story_media_type", "") or "").lower()
+        if img and not media_type:
+            media_type = "video" if feed.is_video_path(img) else "image"
         try:
             s = feed.create_story(image_path=img, text=txt, sticker=st,
-                                  track=tr, include_track=False)
-        except ValueError as exc:
-            self.toast(str(exc))
+                                  track=tr, include_track=False,
+                                  media_type=media_type or None)
+        except (ValueError, OSError) as exc:
+            self.toast(str(exc)[:140])
             return None
         self.story_text_draft = ""
-        self.story_image = None
+        self.story_image = None; self.story_media_type = "image"
         self.story_sticker = None
         self.story_form_open = False
         self.toast("История опубликована на 24 часа")
@@ -2223,7 +2409,10 @@ class NocturneApp:
         left = max(0, feed.STORY_MAX_PER_USER - feed.stories_count())
         att = []
         if getattr(self, "story_image", None):
-            att.append(ft.Text("🖼 Фото прикреплено", size=11, color=t["gold"]))
+            is_v = getattr(self, "story_media_type", "") == "video" or \
+                feed.is_video_path(self.story_image)
+            att.append(ft.Text("🎬 Видео прикреплено" if is_v else "🖼 Фото прикреплено",
+                               size=11, color=t["gold"]))
         st_sel = getattr(self, "story_sticker", None)
         if st_sel:
             att.append(ft.Row([
@@ -2240,7 +2429,8 @@ class NocturneApp:
                             actions=[self._icon_btn(ft.Icons.CLOSE, self._feed_close_story_form,
                                                     size=32, icon_size=16)]),
             self._muted(f"Активно {feed.stories_count()} из {feed.STORY_MAX_PER_USER} · "
-                        f"свободно {left}. Фото ≤1080 px и <500 КБ. Только друзьям."),
+                        f"свободно {left}. Фото ≤1080 px/<500 КБ, видео до ~60 МБ "
+                        f"(mp4/mov/webm/mkv). Только друзьям."),
             # Собственный счётчик символов вынесен под поле: встроенный счётчик
             # max_length в тесном TextField(height=42) накладывался на текст.
             self._input(value=getattr(self, "story_text_draft", ""),
@@ -2252,7 +2442,10 @@ class NocturneApp:
                 self._story_counter_text(),
             ], spacing=6),
             ft.Row([
-                self._btn("Фото…", action=self._pick_action("story_image"),
+                self._btn("🖼 Галерея (фото/видео)",
+                          action=self._pick_action("story_image"),
+                          tone="plain", height=34, text_size=11),
+                self._btn("📷 Камера", self._open_camera_story,
                           tone="plain", height=34, text_size=11),
                 self._btn("Стикер / эмодзи",
                           lambda e: self._open_sticker_picker("story"),
@@ -2292,6 +2485,7 @@ class NocturneApp:
             return None
 
     def _present_story_overlay(self):
+        self._stop_story_video()
         view = self._story_fullscreen_flet()
         host = self._ensure_story_overlay()
         if host is None or view is None:
@@ -2305,6 +2499,7 @@ class NocturneApp:
             return False
 
     def _dismiss_story_overlay(self):
+        self._stop_story_video()
         host = getattr(self, "_story_overlay", None)
         if host is None:
             return
@@ -2365,7 +2560,7 @@ class NocturneApp:
 
         # --- медиа/текст/стикер/трек ---
         media = []
-        img = self._flet_image(s.get("image"), height=360, fit=ft.BoxFit.CONTAIN)
+        img = self._story_media_flet(s, height=360)
         if img is not None:
             media.append(img)
         else:
@@ -2484,7 +2679,7 @@ class NocturneApp:
         s = stories[idx]
         frac = (idx + 1) / float(len(stories))
         bar = ft.ProgressBar(value=round(frac, 3), color=t["gold"], bgcolor=t["panel2"], height=5)
-        img = self._flet_image(s.get("image"), height=240, fit=ft.BoxFit.CONTAIN)
+        img = self._story_media_flet(s, height=240)
         if img is None:
             img = ft.Container(
                 content=ft.Text("✦", size=40, color=t["gold"], text_align=ft.TextAlign.CENTER),
@@ -3433,7 +3628,8 @@ class NocturneApp:
     # content:// и не читается через open(); байты позволяют сохранить фото
     # в NOCTURNE_HOME/picked. Аудио большие — для них достаточно пути из кэша.
     PICK_CHANNELS = {
-        "story_image": {"file_type": ft.FilePickerFileType.IMAGE,
+        # Галерея истории: фото и видео (Задача 4). Тип определяем по файлу.
+        "story_image": {"file_type": ft.FilePickerFileType.MEDIA,
                         "multiple": False, "with_data": True},
         "feed_image": {"file_type": ft.FilePickerFileType.IMAGE,
                        "multiple": False, "with_data": True},
@@ -3580,7 +3776,9 @@ class NocturneApp:
         img = str(paths_[0])
         if channel == "story_image":
             self.story_image = img
-            self.toast("Фото истории выбрано")
+            is_video = feed.is_video_path(img)
+            self.story_media_type = "video" if is_video else "image"
+            self.toast("Видео истории выбрано" if is_video else "Фото истории выбрано")
             self._safe_redraw()
         elif channel == "feed_image":
             self.feed_image = img
