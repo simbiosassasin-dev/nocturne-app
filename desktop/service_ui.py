@@ -338,7 +338,7 @@ class ServiceBrowser(QFrame):
         self.setMinimumWidth(320)
         self.views = {}
         self.current_id = None
-        self._zoom = 0.8                   # десктопный vk.ru влезает целиком
+        self._zoom = 0.65                   # десктопный vk.ru влезает целиком
 
         vl = QVBoxLayout(self)
         vl.setContentsMargins(8, 8, 8, 8)
@@ -372,7 +372,7 @@ class ServiceBrowser(QFrame):
         self.btn_zoom_in = QPushButton("+")
         self.btn_zoom_in.setObjectName("icon")
         self.btn_zoom_in.setToolTip("Увеличить масштаб")
-        self.zoom_lbl = QPushButton("80%")
+        self.zoom_lbl = QPushButton("65%")
         self.zoom_lbl.setObjectName("icon")
         self.zoom_lbl.setToolTip("Масштаб страницы (клик — сброс к 100%)")
         self.zoom_lbl.setFixedWidth(48)
