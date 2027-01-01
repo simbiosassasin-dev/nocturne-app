@@ -1021,16 +1021,10 @@ class ProfilePage(BasePage):
         self.btn_invite_friends.clicked.connect(self.open_friends_hub)
         fh.addWidget(self.btn_invite_friends)
         fl.addLayout(fh)
-        for sec, state in (("ОНЛАЙН", "online"), ("В ИГРЕ", "game"),
-                           ("ОФЛАЙН", "offline")):
-            members = [f for f in self._friend_rows() if f["state"] == state]
-            if not members:
-                continue                  # пустая категория не показывается
-            fl.addWidget(label(sec, "muted"))
-            for f in members:
-                row = FriendRow(f)
-                row.activated.connect(self.sig.open_chat.emit)
-                fl.addWidget(row)
+        self._friends_list_box = QVBoxLayout()
+        self._friends_list_box.setSpacing(4)
+        fl.addLayout(self._friends_list_box)
+        self._rebuild_friends_list()
         fl.addStretch(1)
         fl.addWidget(label("Клик по другу открывает диалог", "wallHint", True))
         self._friends_card = fr
@@ -1140,10 +1134,30 @@ class ProfilePage(BasePage):
             pass
         return rows
 
+    def _rebuild_friends_list(self):
+        box = getattr(self, "_friends_list_box", None)
+        if box is None:
+            return
+        while box.count():
+            it = box.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+        for sec, state in (("ОНЛАЙН", "online"), ("В ИГРЕ", "game"),
+                           ("ОФЛАЙН", "offline")):
+            members = [f for f in self._friend_rows() if f["state"] == state]
+            if not members:
+                continue
+            box.addWidget(label(sec, "muted"))
+            for f in members:
+                row = FriendRow(f)
+                row.activated.connect(self.sig.open_chat.emit)
+                box.addWidget(row)
+
     def open_friends_hub(self):
         dlg = FriendsHubDialog(self.window() or self)
         dlg.exec()
-        # после возможного принятия заявок обновляем карточку/окно
+        self._rebuild_friends_list()
         try:
             win = self.window()
             if hasattr(win, "reload_all"):

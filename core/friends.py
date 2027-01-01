@@ -370,13 +370,15 @@ def create_outgoing_request(state, code, message="", addresses=None,
     env = build_request_envelope(code, message=message, addresses=addresses,
                                  avatar=avatar, frame=frame, now=now)
     rid = env["rid"]
+    parsed_claims = parse_invite(code, now=now)["claims"]
+    target_name = str(parsed_claims.get("name") or env["to"])[:60]
     state["requests"][rid] = {
         "request_id": rid,
         "dir": "out",
         "invite_id": env["iid"],
         "from_node": env["frm"],
         "to_node": env["to"],
-        "name": env["name"],
+        "name": target_name,
         "message": env["msg"],
         "addr": env.get("addr") or [],
         "avatar": env.get("avatar"),
@@ -386,6 +388,12 @@ def create_outgoing_request(state, code, message="", addresses=None,
         "updated_ts": env["ts"],
         "envelope": env,
     }
+    try:
+        store.upsert_friend(
+            env["to"], name=target_name, confirmed=False,
+            device=env["to"], state="offline", note="Заявка отправлена")
+    except Exception:
+        pass
     return env
 
 
@@ -638,7 +646,15 @@ def ingest_friends_packet(state, packet, now=None):
             req = state.get("requests", {}).get(rid)
             if req and req.get("dir") == "out" and req.get("state") == "pending":
                 req["state"] = "accepted"
-                req["friend_id"] = env.get("friend_id")
+                req["friend_id"] = env.get("friend_id") or req.get("to_node")
                 req["updated_ts"] = now
+                try:
+                    fid = str(req.get("to_node") or req["friend_id"])
+                    store.upsert_friend(
+                        fid, name=req.get("name") or fid, confirmed=True,
+                        token=str(env.get("secret") or ""), device=fid,
+                        state="online", note="В сети")
+                except Exception:
+                    pass
                 result["accepted"] += 1
     return result

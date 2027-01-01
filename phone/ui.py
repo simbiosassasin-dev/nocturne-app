@@ -2995,7 +2995,7 @@ class NocturneApp:
         """Карточка «Друзья»: у «me» — Имя/Фамилия из profile.json (Этап 7)."""
         t = self._colors()
         items = profile_cards.contacts()
-        shown = items if self._card_open("friends") else items[:1]
+        shown = items if self._card_open("friends") else items[:5]
         rows = []
         for fid, name, note in shown:
             rows.append(ft.Row([
@@ -3024,7 +3024,7 @@ class NocturneApp:
             self._friend_toggle_hub, tone="gold" if pending_n else "plain",
             size=34, icon_size=17, radius=10,
             tooltip=f"Заявки в друзья ({pending_n})"))
-        if len(items) > 1:
+        if len(items) > 5:
             actions.append(self._expand_btn("friends", len(items), "все друзья"))
         children = [
             self._card_head(ft.Icons.PERSON_ADD, "Друзья", len(items), actions),
