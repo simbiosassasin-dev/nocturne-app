@@ -16,6 +16,7 @@ dependencies = [
     # с копированием оригинала без перекодирования.
     "Pillow==13.0.0",
     "pyzbar",
+    "qrcode",
 ]
 
 [tool.flet]

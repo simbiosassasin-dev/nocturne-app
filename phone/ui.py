@@ -3344,15 +3344,18 @@ class NocturneApp:
 
     def _friend_qr_bytes(self):
         if self._friend_qr_png is None:
-            import io
-            import qrcode
-            qr = qrcode.QRCode(border=2, box_size=8)
-            qr.add_data(self._friend_invite_code())
-            qr.make(fit=True)
-            img = qr.make_image(fill_color=(20, 12, 16), back_color="white")
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            self._friend_qr_png = buf.getvalue()
+            try:
+                import io
+                import qrcode
+                qr = qrcode.QRCode(border=2, box_size=8)
+                qr.add_data(self._friend_invite_code())
+                qr.make(fit=True)
+                img = qr.make_image(fill_color=(20, 12, 16), back_color="white")
+                buf = io.BytesIO()
+                img.save(buf, format="PNG")
+                self._friend_qr_png = buf.getvalue()
+            except Exception:
+                return None
         return self._friend_qr_png
 
     async def _copy_text(self, text):
@@ -3500,8 +3503,9 @@ class NocturneApp:
                         self._btn("QR-код", self._friend_toggle_qr, tone="plain",
                                   height=30, text_size=10, radius=8),
                     ], spacing=6, wrap=True),
-                    (ft.Image(src=self._friend_qr_bytes(), width=176, height=176,
-                              border_radius=10)
+                    ((lambda qb: ft.Image(src=qb, width=176, height=176, border_radius=10)
+                      if qb else ft.Text("QR-код недоступен, используйте текстовый код выше",
+                                         size=10, color=t["bone"]))(self._friend_qr_bytes())
                      if getattr(self, "_friend_qr_shown", False) else ft.Container(height=0)),
                 ], spacing=6),
                 padding=10, border_radius=12,
