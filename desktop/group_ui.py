@@ -76,8 +76,11 @@ class GroupPage(BasePage):
         tx.setSpacing(6)
         self.name_lbl = label("Группа", "title")
         self.name_lbl.setStyleSheet("font-size: 19px; font-weight: bold;")
-        self.desc_lbl = label("локальное сообщество", "wallHint")
-        self.desc_lbl.setStyleSheet("font-size: 13px;")
+        self.desc_lbl = label("локальное сообщество", "wallHint", True)
+        self.desc_lbl.setStyleSheet("font-size: 13px; color: #c8bfb5;")
+        self.desc_lbl.setCursor(Qt.PointingHandCursor)
+        self.desc_lbl.setToolTip("Нажмите, чтобы изменить БИО (описание) группы")
+        self.desc_lbl.mousePressEvent = lambda _ev: self.edit_bio()
         self.stats_lbl = label("подписчиков: 1 · записей: 0", "gold")
         self.stats_lbl.setStyleSheet("font-size: 13px; font-weight: 600;")
         tx.addWidget(self.name_lbl)
@@ -100,6 +103,13 @@ class GroupPage(BasePage):
         self.btn_change_avatar.setStyleSheet("font-size: 12px; padding: 5px 12px;")
         self.btn_change_avatar.clicked.connect(self.change_avatar)
         actions_col.addWidget(self.btn_change_avatar)
+
+        self.btn_edit_bio = QPushButton("✎ Изменить БИО")
+        self.btn_edit_bio.setObjectName("chip")
+        self.btn_edit_bio.setMinimumSize(165, 34)
+        self.btn_edit_bio.setStyleSheet("font-size: 12px; padding: 5px 12px;")
+        self.btn_edit_bio.clicked.connect(self.edit_bio)
+        actions_col.addWidget(self.btn_edit_bio)
         head.addLayout(actions_col)
 
         hl_main.addLayout(head)
@@ -168,7 +178,8 @@ class GroupPage(BasePage):
             return
         self.title = "Группа · " + str(group.get("name") or "")
         self.name_lbl.setText(str(group.get("name") or "Группа"))
-        self.desc_lbl.setText(str(group.get("desc") or "") or "локальное сообщество")
+        bio_txt = str(group.get("desc") or "").strip()
+        self.desc_lbl.setText(bio_txt if bio_txt else "Нажмите, чтобы добавить описание (БИО) группы…")
         posts = group.get("posts") or []
         subs = store.profile_group_subscribers(profile, self._gid)
         self.stats_lbl.setText(f"подписчиков: {len(subs)}  ·  записей: {len(posts)}")
@@ -229,6 +240,24 @@ class GroupPage(BasePage):
             self.sig.notify.emit("Аватарка группы обновлена")
         except Exception:
             self.sig.notify.emit("Не удалось обновить аватарку")
+
+    def edit_bio(self):
+        if not self._gid:
+            return
+        pr = store.load_profile()
+        g = store.profile_group(pr, self._gid)
+        if not g:
+            return
+        cur = str(g.get("desc") or "")
+        text, ok = QInputDialog.getMultiLineText(
+            self, "БИО группы", "Описание сообщества (до 1000 символов):", cur
+        )
+        if not ok:
+            return
+        g["desc"] = str(text or "").strip()[:1000]
+        store.save_profile(pr)
+        self.reload()
+        self.sig.notify.emit("БИО группы обновлено")
 
     def toggle_subscribe(self):
         if not self._gid:
