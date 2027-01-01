@@ -587,12 +587,30 @@ class FriendsHubDialog(QDialog):
     # --- код / QR ---
 
     def _addresses(self):
+        addrs = []
         try:
             cfg = sync_mod.load_config()
             port = int(cfg.get("port") or sync_mod.DEFAULT_PORT)
-            return [f"http://{sync_mod.local_ip()}:{port}"]
+            lip = sync_mod.local_ip()
+            if lip:
+                addrs.append(f"http://{lip}:{port}")
+            import socket
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ip = info[4][0]
+                if ip and not ip.startswith("127."):
+                    u = f"http://{ip}:{port}"
+                    if u not in addrs:
+                        addrs.append(u)
+            import urllib.request
+            with urllib.request.urlopen("https://ipify.org", timeout=2.5) as r:
+                pub = r.read().decode("utf-8", "ignore").strip()
+                if pub and "." in pub:
+                    u = f"http://{pub}:{port}"
+                    if u not in addrs:
+                        addrs.append(u)
         except Exception:
-            return []
+            pass
+        return addrs
 
     def _ensure_code(self):
         if not self._code:

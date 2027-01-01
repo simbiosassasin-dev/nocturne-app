@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QSlider, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from core import (assets_registry, feed, hub, paths, player, seasons, store,
+from core import (friends as friends_mod, assets_registry, feed, hub, paths, player, seasons, store,
                   sync as sync_mod)
 from desktop import anim, chat_ui, feed_ui, group_ui, hub_ui, profile_ui
 from desktop import season_ui
@@ -346,6 +346,20 @@ class MainWindow(QMainWindow):
         self.vol.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.vol.valueChanged.connect(lambda x: player.set_volume(x))
         pl.addWidget(self.vol)
+
+        self.btn_friend_req = QPushButton("👤+ 1")
+        self.btn_friend_req.setCursor(Qt.PointingHandCursor)
+        self.btn_friend_req.setFixedHeight(28)
+        self.btn_friend_req.setToolTip("Входящая заявка в друзья — нажми, чтобы открыть")
+        self.btn_friend_req.setStyleSheet(
+            "QPushButton { background: rgba(212, 175, 55, 0.25); color: #ffe082; "
+            "border: 1px solid #d4af37; border-radius: 14px; padding: 2px 10px; font-weight: bold; }"
+            "QPushButton:hover { background: rgba(212, 175, 55, 0.42); color: #ffffff; }"
+        )
+        self.btn_friend_req.clicked.connect(self._open_friends_window)
+        self.btn_friend_req.setVisible(False)
+        pl.addWidget(self.btn_friend_req)
+
         right.addWidget(self.playerbar)
 
         # --- Главный сплиттер: центр | встроенная панель сервисов ---
@@ -988,6 +1002,20 @@ class MainWindow(QMainWindow):
             self._queue_key = qkey
         if st.get("state") in ("playing", "paused"):
             self._manual_stop = False
+        try:
+            req_cnt = friends_mod.pending_incoming_count(friends_mod.load_state())
+        except Exception:
+            req_cnt = 0
+        prev_cnt = getattr(self, "_last_friend_req_cnt", 0)
+        if req_cnt > prev_cnt:
+            self.toast(f"👤+ Новый запрос в друзья ({req_cnt}) — нажми на значок справа снизу")
+        self._last_friend_req_cnt = req_cnt
+        if req_cnt > 0:
+            self.btn_friend_req.setText(f"👤+ {req_cnt}")
+            self.btn_friend_req.setVisible(True)
+        else:
+            self.btn_friend_req.setVisible(False)
+
         mstat = self.manager.status()
         self.sync_dot.setText("⇄ синхронизация активна" if (mstat["server"] or mstat["client"]) else "⇄ автономно")
 
