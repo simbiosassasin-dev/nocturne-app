@@ -37,23 +37,23 @@ DEFAULT_MODE = DARK_MODE
 # Тёплая пергаментно-алебастровая светлая палитра (эталон — desktop/themes.py).
 # Держим канон в core, чтобы Flet/APK использовал те же цвета без desktop/.
 LIGHT_NEUTRAL = {
-    "ink": "#ECE2CE",      # фон окна — состаренный пергамент
-    "panel": "#F8F1E1",    # карточки — алебастр / тёплые сливки
-    "panel2": "#F0E6D2",   # приподнятые поля, кнопки
-    "bone": "#2C211B",     # основной текст — тёмный эспрессо
-    "ash": "#6E6055",      # приглушённый текст — тёплый тауп
+    "ink": "#D5DCE6",      # фон окна — спокойный дымчатый сланец
+    "panel": "#E4E9F0",    # карточки и панели — мягкий матовый (не бьёт по глазам)
+    "panel2": "#CBD4E1",   # поля ввода, кнопки, шапки таблиц
+    "bone": "#181D27",     # основной текст — глубокий графит
+    "ash": "#4B5567",      # приглушённый текст — тёмный сланец
 }
 
 # Акценты светлой темы для каждой из четырёх цветовых схем.
 LIGHT_ACCENTS = {
-    "gothic":    {"gold": "#8A6420", "blood": "#7E2434", "glow": "#E2D0BA",
-                  "on_accent": "#FBF3E0"},
-    "cathedral": {"gold": "#44586F", "blood": "#33506B", "glow": "#D5DEE7",
-                  "on_accent": "#F4F8FC"},
-    "velvet":    {"gold": "#774C9E", "blood": "#6C2D84", "glow": "#E1D3EB",
-                  "on_accent": "#FAF3FF"},
-    "emerald":   {"gold": "#4B6E37", "blood": "#2E5B43", "glow": "#D5E3D1",
-                  "on_accent": "#F3FAF0"},
+    "gothic":    {"gold": "#7D510E", "blood": "#8F2233", "glow": "#B3BFCE",
+                  "on_accent": "#F4F6F9"},
+    "cathedral": {"gold": "#214B78", "blood": "#1A3D63", "glow": "#B0BDD0",
+                  "on_accent": "#F4F6F9"},
+    "velvet":    {"gold": "#5E2E8A", "blood": "#502378", "glow": "#B8B0CC",
+                  "on_accent": "#F4F6F9"},
+    "emerald":   {"gold": "#1F5E3D", "blood": "#184F32", "glow": "#AEBFC0",
+                  "on_accent": "#F4F6F9"},
 }
 
 # Текст на насыщенных акцентных кнопках в тёмной теме.
@@ -104,7 +104,7 @@ def active_palette(theme_id=None):
         pal = dict(LIGHT_NEUTRAL)
         pal.update(dict(LIGHT_ACCENTS.get(tid) or LIGHT_ACCENTS["gothic"]))
         pal["name"] = "Светлая"
-        pal["desc"] = "Пергамент, бордо и античное золото"
+        pal["desc"] = "Чистый фарфор, графит и глубокие акценты"
         return pal
     pal = dict(theme(tid))
     pal.setdefault("on_accent", DARK_ON_ACCENT)
