@@ -1,6 +1,7 @@
-"""Умный собеседник Hollow Guide (онлайн ИИ + поиск в сети / офлайн шаблоны)."""
+"""Умный собеседник Hollow Guide (онлайн поиск/диалог + офлайн шаблоны)."""
 import json
 import random
+import re
 import urllib.parse
 import urllib.request
 
@@ -22,7 +23,7 @@ OFFLINE_TEMPLATES = {
         "Отлично! Слежу за порядком в Nocturne и жду твоих историй.",
     ],
     "nocturne": [
-        "Nocturne хранит все данные локально на твоём устройстве. Чтобы добавить друга, передай ему свой короткий Nocturne ID (NCT-XXXX-XXXX) из профиля.",
+        "Nocturne хранит все данные локально. Чтобы добавить друга, передай ему свой короткий Nocturne ID (NCT-XXXX-XXXX) из профиля.",
         "В Nocturne можно слушать музыку, обмениваться постами в локальной сети и синхронизировать ПК с телефоном во вкладке «Синхронизация».",
     ],
     "music": [
@@ -30,90 +31,157 @@ OFFLINE_TEMPLATES = {
         "Музыка в Nocturne работает даже без сети, если треки сохранены локально.",
     ],
     "default": [
-        "Сейчас нет подключения к ИИ-серверу, поэтому я отвечаю в офлайн-режиме. Могу подсказать по функциям Nocturne или просто составить компанию!",
-        "Сигнал из внешнего мира сейчас слабый — общаюсь локально. Спроси меня про друзей, музыку или синхронизацию!",
-        "Я рядом! Пока онлайн-модуль недоступен, но как только появится связь, смогу отвечать на любые вопросы.",
+        "Сейчас нет подключения к интернету, поэтому я отвечаю по локальным шаблонам. Подключи сеть — и я смогу искать факты и болтать свободнее!",
+        "Похоже, мы сейчас без сети — могу подсказать по функциям Nocturne или просто составить компанию!",
+        "Сигнал из сети не проходит, но я рядом. Спроси меня про друзей, музыку или синхронизацию!",
     ],
 }
 
-SYSTEM_PROMPT = (
-    "Ты — Hollow Guide, дружелюбный и харизматичный цифровой проводник в приложении Nocturne "
-    "(связанном с атмосферной инди-игрой Hollow Smile). Отвечай на русском языке, живо, "
-    "кратко (2–4 предложения), по существу, как умный и тёплый собеседник."
-)
+UA = "NocturneApp/2.15 (Desktop; Linux)"
 
 
-def _wiki_snippet(query, timeout=2.0):
-    q = str(query or "").strip()
-    if len(q) < 4 or len(q) > 100:
+def _http_get_json(url, timeout=4.0):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "ignore"))
+
+
+def _check_online(timeout=2.5):
+    """Быстрая проверка реального доступа в интернет."""
+    for host, path in (("ru.wikipedia.org", "/w/api.php?action=query&meta=siteinfo&format=json"),
+                       ("https://duckduckgo.com", "/?q=test&format=json")):
+        try:
+            url = urllib.parse.urlunsplit(("https", host, path.split("?")[0], path.split("?")[1], ""))
+            _http_get_json(url, timeout=timeout)
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def _clean_query(text):
+    q = str(text or "").strip()
+    q = re.sub(
+        r"^(привет|смайл|smile|hollow\s*guide|скажи|расскажи|найди|поищи|что\s+такое|кто\s+такой|кто\s+такая|загугли|погугли)[,\s!?:.-]+",
+        "",
+        q,
+        flags=re.IGNORECASE,
+    ).strip(" ?!.")
+    return q or str(text or "").strip(" ?!.")
+
+
+def _search_wikipedia(query, timeout=4.0):
+    """Ищет статью в русской (а при неудаче — английской) Википедии."""
+    q = _clean_query(query)
+    if len(q) < 2:
+        return ""
+    for lang in ("ru", "en"):
+        try:
+            qs = urllib.parse.urlencode({
+                "action": "query",
+                "list": "search",
+                "srsearch": q,
+                "srlimit": 1,
+                "format": "json",
+            })
+            url = urllib.parse.urlunsplit(("https", f"{lang}.wikipedia.org", "/w/api.php", qs, ""))
+            data = _http_get_json(url, timeout=timeout)
+            hits = data.get("query", {}).get("search") or []
+            if not hits:
+                continue
+            title = hits[0].get("title") or ""
+            if not title:
+                continue
+            qs2 = urllib.parse.urlencode({
+                "action": "query",
+                "prop": "extracts",
+                "exintro": 1,
+                "explaintext": 1,
+                "exsentences": 3,
+                "titles": title,
+                "format": "json",
+            })
+            url2 = urllib.parse.urlunsplit(("https", f"{lang}.wikipedia.org", "/w/api.php", qs2, ""))
+            data2 = _http_get_json(url2, timeout=timeout)
+            pages = data2.get("query", {}).get("pages") or {}
+            for pdata in pages.values():
+                extract = str(pdata.get("extract") or "").strip()
+                if extract:
+                    return f"{title}: {extract[:550]}"
+        except Exception:
+            continue
+    return ""
+
+
+def _search_ddg(query, timeout=3.5):
+    """Запрашивает краткую справку из DuckDuckGo Instant Answer API."""
+    q = _clean_query(query)
+    if len(q) < 2:
         return ""
     try:
-        search_url = (
-            "https://wikipedia.org"
-            + urllib.parse.quote(q)
-        )
-        req = urllib.request.Request(search_url, headers={"User-Agent": "NocturneApp/2.15"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", "ignore"))
-        if isinstance(data, list) and len(data) >= 4 and data[1]:
-            title = data[1][0]
-            sum_url = "https://wikipedia.org" + urllib.parse.quote(title)
-            req2 = urllib.request.Request(sum_url, headers={"User-Agent": "NocturneApp/2.15"})
-            with urllib.request.urlopen(req2, timeout=timeout) as resp2:
-                sdata = json.loads(resp2.read().decode("utf-8", "ignore"))
-            return str(sdata.get("extract") or "").strip()[:450]
+        qs = urllib.parse.urlencode({"q": q, "format": "json", "no_html": 1, "skip_disambig": 1})
+        url = urllib.parse.urlunsplit(("https", "https://duckduckgo.com", "/", qs, ""))
+        data = _http_get_json(url, timeout=timeout)
+        ans = str(data.get("AbstractText") or data.get("Answer") or "").strip()
+        if ans:
+            return ans[:550]
     except Exception:
         pass
     return ""
 
 
-def _online_chat(user_text, history=None, timeout=5.0):
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-    wiki = _wiki_snippet(user_text)
-    if wiki:
-        messages.append({
-            "role": "system",
-            "content": f"Справка из Википедии по запросу пользователя: {wiki}",
-        })
-    for m in (history or [])[-6:]:
-        if not isinstance(m, dict):
-            continue
-        t = str(m.get("text") or "").strip()
-        if t:
-            messages.append({
-                "role": "user" if m.get("me") else "assistant",
-                "content": t[:400],
-            })
-    if not messages or messages[-1].get("content") != user_text:
-        messages.append({"role": "user", "content": str(user_text or "")[:600]})
+def _online_conversational_reply(user_text, history=None):
+    """Формирует живой ответ собеседника с опорой на интернет-поиск."""
+    raw = str(user_text or "").strip()
+    low = raw.lower()
 
-    payload = json.dumps({
-        "model": "openai",
-        "messages": messages,
-        "seed": random.randint(1, 99999),
-    }, ensure_ascii=False).encode("utf-8")
+    # 1. Приветствия и смол-ток в онлайне
+    if re.fullmatch(r"(привет|здравствуй|здравствуйте|хай|ку|здаров|smile|смайл)[!.,?\s]*", low):
+        return random.choice([
+            "Привет! Я в сети и готова поболтать или найти для тебя что-нибудь интересное. О чём поговорим?",
+            "Привет, путник! Интернет на связи — спрашивай о чём угодно или просто расскажи, как проходит день.",
+            "И тебе привет из Hollow Smile! Я онлайн — задавай любой вопрос.",
+        ])
 
-    req = urllib.request.Request(
-        "https://pollinations.ai",
-        data=payload,
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "NocturneApp/2.15",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8", "ignore").strip()
-    data = json.loads(raw)
-    reply = (
-        data.get("choices", [{}])[0]
-        .get("message", {})
-        .get("content", "")
-        .strip()
-    )
-    if not reply:
-        raise ValueError("empty_reply")
-    return reply[:1200]
+    if any(w in low for w in ("как дела", "как ты", "как жизнь", "что нового", "как настроение")):
+        return random.choice([
+            "У меня всё отлично — сеть ловит, фонари в Hollow Smile горят, я на связи! А у тебя как день проходит?",
+            "Прекрасно! Готова искать для тебя факты в сети или просто поболтать. Что у тебя нового?",
+        ])
+
+    if any(w in low for w in ("кто ты", "что ты умеешь", "помощь", "help")):
+        return (
+            "Я Hollow Guide — твой цифровой проводник в Nocturne. "
+            "Когда есть интернет, я могу искать информацию в сети и поддерживать беседу, "
+            "а без сети подскажу по функциям приложения и отправлю стикеры."
+        )
+
+    # 2. Вопросы про само приложение Nocturne
+    if any(w in low for w in ("nocturne", "ноктурн", "добавить друга", "nocturne id")):
+        return random.choice(OFFLINE_TEMPLATES["nocturne"])
+
+    # 3. Поиск фактической информации в сети (Википедия + DuckDuckGo)
+    fact = _search_wikipedia(raw) or _search_ddg(raw)
+    if fact:
+        intro = random.choice([
+            "Вот что я нашла в сети:\n",
+            "Заглянула в энциклопедию — делюсь:\n",
+            "По моим данным из сети:\n",
+        ])
+        return intro + fact
+
+    # 4. Поддержание свободного диалога, если это не энциклопедический запрос
+    if "?" in raw:
+        return (
+            f"Интересный вопрос про «{_clean_query(raw)}»! "
+            "Точной справки в открытой энциклопедии с ходу не нашлось, но давай обсудим — что именно тебя в этом интересует?"
+        )
+
+    return random.choice([
+        f"Поняла тебя! Расскажи подробнее, что думаешь об этом — я внимательно слушаю.",
+        f"Звучит любопытно. Хочешь, поищу по этой теме факты в сети или просто обсудим?",
+        f"Я на связи и читаю твои мысли. Продолжай — о чём ещё поговорим?",
+    ])
 
 
 def _offline_reply(user_text, idx=0):
@@ -133,10 +201,11 @@ def _offline_reply(user_text, idx=0):
 
 
 def generate_reply(user_text, history=None, idx=0):
+    """Возвращает dict: {'text': str, 'sticker': tuple|None, 'online': bool}."""
     q = str(user_text or "").strip()
-    if q:
+    if q and _check_online():
         try:
-            text = _online_chat(q, history=history)
+            text = _online_conversational_reply(q, history=history)
             low = q.lower()
             sticker = ("hollow_smile_solo", "01_privet") if any(
                 w in low for w in ("привет", "здравствуй", "хай", "ку")
