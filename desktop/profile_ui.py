@@ -525,7 +525,19 @@ class FriendsHubDialog(QDialog):
         root = QVBoxLayout(self)
         root.setSpacing(10)
 
-        root.addWidget(label("МОЙ КОД ПРИГЛАШЕНИЯ", "gold"))
+        root.addWidget(label("МОЙ NOCTURNE ID (БЫСТРОЕ ДОБАВЛЕНИЕ)", "gold"))
+        sid_row = QHBoxLayout()
+        self.short_id_lbl = QLineEdit(friends_mod.my_short_id())
+        self.short_id_lbl.setReadOnly(True)
+        self.short_id_lbl.setStyleSheet("font-family: monospace; font-size: 15px; font-weight: bold; letter-spacing: 1px;")
+        sid_row.addWidget(self.short_id_lbl, 1)
+        btn_copy_sid = QPushButton("Скопировать ID")
+        btn_copy_sid.setObjectName("chip")
+        btn_copy_sid.clicked.connect(self.copy_short_id)
+        sid_row.addWidget(btn_copy_sid)
+        root.addLayout(sid_row)
+
+        root.addWidget(label("МОЙ КОД ПРИГЛАШЕНИЯ / QR", "gold"))
         self.code_view = QTextEdit()
         self.code_view.setReadOnly(True)
         self.code_view.setFixedHeight(64)
@@ -549,9 +561,9 @@ class FriendsHubDialog(QDialog):
         self.qr_label.hide()
         root.addWidget(self.qr_label)
 
-        root.addWidget(label("ДОБАВИТЬ ДРУГА ПО КОДУ / ССЫЛКЕ", "gold"))
+        root.addWidget(label("ДОБАВИТЬ ДРУГА ПО NOCTURNE ID ИЛИ КОДУ", "gold"))
         self.code_input = QLineEdit()
-        self.code_input.setPlaceholderText("NOCTURNE-FRIEND-… или nocturne://friend?c=…")
+        self.code_input.setPlaceholderText("NCT-XXXX-XXXX или NOCTURNE-FRIEND-…")
         root.addWidget(self.code_input)
         send_row = QHBoxLayout()
         btn_send = QPushButton("Отправить заявку")
@@ -620,6 +632,10 @@ class FriendsHubDialog(QDialog):
             self._code = code
         self.code_view.setPlainText(self._code)
 
+    def copy_short_id(self):
+        QApplication.clipboard().setText(friends_mod.my_short_id())
+        self.status_lbl.setText("Nocturne ID скопирован")
+
     def copy_code(self):
         QApplication.clipboard().setText(self._code)
         self.status_lbl.setText("Код скопирован")
@@ -650,8 +666,7 @@ class FriendsHubDialog(QDialog):
 
     # --- отправка ---
 
-    def send_request(self):
-        code = self.code_input.text().strip()
+    def _submit_invite_code(self, code):
         summary = friends_mod.invite_summary(code)
         if not summary:
             self.status_lbl.setText("Неверный код приглашения")
@@ -677,6 +692,25 @@ class FriendsHubDialog(QDialog):
 
         import threading
         threading.Thread(target=deliver, daemon=True).start()
+
+    def send_request(self):
+        raw = self.code_input.text().strip()
+        short_id = friends_mod.normalize_short_id(raw)
+        if short_id:
+            if short_id == friends_mod.my_short_id():
+                self.status_lbl.setText("Это ваш собственный Nocturne ID")
+                return
+            self.status_lbl.setText(f"Поиск {short_id} в сети…")
+            import threading
+            def lookup_and_send():
+                found = sync_mod.lookup_friend_by_short_id(short_id)
+                if not found or not found.get("code"):
+                    self.status_lbl.setText(f"Пользователь {short_id} не найден в сети (попросите длинный код)")
+                    return
+                self._submit_invite_code(found["code"])
+            threading.Thread(target=lookup_and_send, daemon=True).start()
+            return
+        self._submit_invite_code(raw)
 
     # --- входящие ---
 

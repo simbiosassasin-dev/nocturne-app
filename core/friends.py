@@ -144,6 +144,42 @@ def load_or_create_identity(state=None):
 def my_node_id():
     return load_or_create_identity()[0]
 
+SHORT_ID_PREFIX = "NCT-"
+_SHORT_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def node_to_short_id(node_id):
+    """Детерминированный короткий Nocturne ID (NCT-XXXX-XXXX) из node_id."""
+    raw = str(node_id or "").strip() or my_node_id()
+    digest = hashlib.sha256(("nocturne-short-id|" + raw).encode("utf-8")).digest()
+    val = int.from_bytes(digest[:6], "big")
+    chars = []
+    for _ in range(8):
+        chars.append(_SHORT_ALPHABET[val % len(_SHORT_ALPHABET)])
+        val //= len(_SHORT_ALPHABET)
+    code = "".join(reversed(chars))
+    return f"{SHORT_ID_PREFIX}{code[:4]}-{code[4:]}"
+
+
+def my_short_id():
+    return node_to_short_id(my_node_id())
+
+
+def normalize_short_id(text):
+    """Нормализует ввод в формат NCT-XXXX-XXXX или возвращает '' если это не короткий ID."""
+    s = str(text or "").strip().upper().replace(" ", "").replace("_", "-")
+    if not s or "NOCTURNE-FRIEND" in s or "://" in s or len(s) > 20:
+        return ""
+    if s.startswith("NCT-"):
+        s = s[4:]
+    elif s.startswith("NCT") and len(s) in (8, 9):
+        s = s[3:]
+    clean = "".join(ch for ch in s if ch in _SHORT_ALPHABET)
+    if len(clean) != 8:
+        return ""
+    return f"{SHORT_ID_PREFIX}{clean[:4]}-{clean[4:]}"
+
+
 
 # ---------------------------------------------------------------------------
 # Пригласительный код / диплинк

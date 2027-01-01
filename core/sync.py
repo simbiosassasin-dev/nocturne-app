@@ -116,6 +116,46 @@ def deliver_friend_request(base_url, envelope, timeout=8):
         return json.loads(resp.read().decode("utf-8"))
 
 
+
+def lookup_friend_by_short_id(short_id, extra_urls=None, timeout=2.5):
+    """Ищет узел по короткому Nocturne ID (NCT-XXXX-XXXX) в локальной сети и по известным адресам."""
+    norm = friends.normalize_short_id(short_id)
+    if not norm:
+        return None
+    if norm == friends.my_short_id():
+        return {"error": "self"}
+    urls = []
+    for u in (extra_urls or []):
+        u = str(u or "").strip().rstrip("/")
+        if u and u not in urls:
+            urls.append(u)
+    try:
+        for item in discover(timeout=1.1):
+            u = str(item.get("url") or "").rstrip("/")
+            if u and u not in urls:
+                urls.append(u)
+    except Exception:
+        pass
+    try:
+        cfg = load_config()
+        su = str(cfg.get("server_url") or "").rstrip("/")
+        if su and su not in urls:
+            urls.append(su)
+    except Exception:
+        pass
+    q = urllib.parse.urlencode({"id": norm})
+    for base in urls:
+        try:
+            req = urllib.request.Request(f"{base}/friend/lookup?{q}", method="GET")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                if data.get("ok") and data.get("code"):
+                    return data
+        except Exception:
+            continue
+    return None
+
+
 class SyncServer:
     def __init__(self, cfg=None):
         self.cfg = cfg if cfg is not None else load_config()
@@ -184,6 +224,26 @@ class SyncServer:
                 if path == "/hello":
                     return self._send(200, {"app": "nocturne", "version": 1,
                                             "device": server.cfg.get("device_name")})
+                if path == "/friend/lookup":
+                    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    qid = friends.normalize_short_id((qs.get("id") or [""])[0])
+                    if not qid or qid != friends.my_short_id():
+                        return self._send(404, {"ok": False, "error": "not_found"})
+                    try:
+                        port = int(server.cfg.get("port") or DEFAULT_PORT)
+                        addrs = [f"http://{local_ip()}:{port}"]
+                        st = friends.load_state()
+                        code, _link, _inv = friends.create_invite(st, addresses=addrs, ttl=600)
+                        friends.save_state(st)
+                        return self._send(200, {
+                            "ok": True,
+                            "short_id": qid,
+                            "name": store.profile_display_name(),
+                            "code": code,
+                            "addresses": addrs,
+                        })
+                    except Exception as exc:
+                        return self._send(500, {"ok": False, "error": str(exc)[:100]})
                 if not self._authorized():
                     return self._send(401, {"error": "not paired"})
                 if path == "/pull":

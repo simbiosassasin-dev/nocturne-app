@@ -3077,6 +3077,13 @@ class NocturneApp:
         except Exception:
             self.toast("Не удалось скопировать — выделите код вручную")
 
+    def _friend_copy_short_id(self, e=None):
+        sid = friends_mod.my_short_id()
+        try:
+            self.page.run_task(self._copy_text, sid)
+        except Exception:
+            self.toast("ID: " + sid)
+
     def _friend_copy_code(self, e=None):
         try:
             self.page.run_task(self._copy_text, self._friend_invite_code())
@@ -3090,8 +3097,7 @@ class NocturneApp:
     def _friend_on_code_change(self, e):
         self.friend_code_draft = str(getattr(e.control, "value", "") or "")
 
-    def _friend_send_request(self, e=None):
-        code = (self.friend_code_draft or "").strip()
+    def _friend_submit_invite(self, code):
         summary = friends_mod.invite_summary(code)
         if not summary:
             self.toast("Неверный код приглашения")
@@ -3125,6 +3131,25 @@ class NocturneApp:
         except Exception as exc:
             self.toast("Не удалось создать заявку: " + str(exc)[:80])
 
+    def _friend_send_request(self, e=None):
+        raw = (self.friend_code_draft or "").strip()
+        short_id = friends_mod.normalize_short_id(raw)
+        if short_id:
+            if short_id == friends_mod.my_short_id():
+                self.toast("Это ваш собственный Nocturne ID")
+                return
+            self.toast(f"Поиск {short_id}…")
+            import threading
+            def lookup_and_send():
+                found = sync_mod.lookup_friend_by_short_id(short_id)
+                if not found or not found.get("code"):
+                    self.toast(f"{short_id} не найден в сети — используйте длинный код")
+                    return
+                self._friend_submit_invite(found["code"])
+            threading.Thread(target=lookup_and_send, daemon=True).start()
+            return
+        self._friend_submit_invite(raw)
+
     def _friend_accept(self, rid, e=None):
         try:
             st = friends_mod.load_state()
@@ -3154,10 +3179,26 @@ class NocturneApp:
             incoming = friends_mod.list_requests(st, "in", "pending")
         except Exception:
             st = {}
+        short_id = friends_mod.my_short_id()
         blocks = [
             ft.Container(
                 content=ft.Column([
-                    ft.Text("Мой код приглашения", size=11, weight=ft.FontWeight.W_700,
+                    ft.Text("Мой Nocturne ID", size=11, weight=ft.FontWeight.W_700,
+                            color=t["gold"]),
+                    ft.Row([
+                        ft.Text(short_id, size=14, selectable=True,
+                                weight=ft.FontWeight.W_700, color=t["bone"], expand=True),
+                        self._btn("Скопировать ID", self._friend_copy_short_id, tone="gold",
+                                  height=30, text_size=10, radius=8),
+                    ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ], spacing=4),
+                padding=10, border_radius=12,
+                bgcolor=hexrgba(t["panel2"], 0.6),
+                border=ft.Border.all(1, hexrgba(t["gold"], 0.28)),
+            ),
+            ft.Container(
+                content=ft.Column([
+                    ft.Text("Полный код приглашения / QR", size=11, weight=ft.FontWeight.W_700,
                             color=t["gold"]),
                     ft.Text(code, size=8, selectable=True, color=t["bone"],
                             max_lines=4, overflow=ft.TextOverflow.ELLIPSIS),
@@ -3175,10 +3216,10 @@ class NocturneApp:
                 bgcolor=hexrgba(t["panel2"], 0.6),
                 border=ft.Border.all(1, hexrgba(t["gold"], 0.22)),
             ),
-            ft.Text("Добавить друга по коду / ссылке", size=11,
+            ft.Text("Добавить друга по Nocturne ID или коду", size=11,
                     weight=ft.FontWeight.W_700, color=t["gold"]),
             self._input(value=self.friend_code_draft,
-                        placeholder="NOCTURNE-FRIEND-… или nocturne://friend?c=…",
+                        placeholder="NCT-XXXX-XXXX или NOCTURNE-FRIEND-…",
                         on_change=self._friend_on_code_change, height=40, text_size=10),
             self._btn("Отправить заявку", self._friend_send_request, tone="primary",
                       height=36, text_size=11),
