@@ -3535,7 +3535,11 @@ class NocturneApp:
                                 overflow=ft.TextOverflow.ELLIPSIS),
                         self._badge_row(),
                     ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                    ft.Text(f"● {cur_status}", size=11, color=t["gold"], max_lines=1),
+                    ft.Row([
+                        ft.Text(f"● {cur_status}", size=11, color=t["gold"], max_lines=1),
+                        self._btn(f"ID: {friends_mod.my_short_id()}", self._friend_copy_short_id,
+                                  tone="gold", height=24, text_size=10, radius=7),
+                    ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER, wrap=True),
                     self._muted(cur_about or "Добавь описание профиля (до 5000 символов)",
                                 size=12, max_lines=4),
                 ], spacing=4, expand=True),

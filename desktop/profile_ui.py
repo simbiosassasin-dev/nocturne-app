@@ -821,6 +821,12 @@ class ProfilePage(BasePage):
         bh.setSpacing(4)
         self.badge_layout = bh
         trow.addWidget(self.badge_host, 0, Qt.AlignVCenter)
+        self.btn_short_id = QPushButton(f"ID: {friends_mod.my_short_id()}")
+        self.btn_short_id.setObjectName("chip")
+        self.btn_short_id.setToolTip("Ваш короткий Nocturne ID — нажмите, чтобы скопировать")
+        self.btn_short_id.setStyleSheet("font-family: monospace; font-weight: bold;")
+        self.btn_short_id.clicked.connect(self._copy_profile_short_id)
+        trow.addWidget(self.btn_short_id, 0, Qt.AlignTop)
         self.btn_edit_name = QPushButton("✎ Имя")
         self.btn_edit_name.setObjectName("chip")
         self.btn_edit_name.setToolTip("Задать Имя и Фамилию")
@@ -1173,6 +1179,12 @@ class ProfilePage(BasePage):
         self.offset_label.setVisible(on)
 
     # --- Сохранение полей ---
+
+    def _copy_profile_short_id(self):
+        sid = friends_mod.my_short_id()
+        QApplication.clipboard().setText(sid)
+        if hasattr(self, "sig") and hasattr(self.sig, "notify"):
+            self.sig.notify.emit(f"Nocturne ID скопирован: {sid}")
 
     def save_nick(self):
         text = self.nick.text().strip()[:40] or "Мой профиль"
