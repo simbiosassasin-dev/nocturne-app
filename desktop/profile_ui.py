@@ -2023,7 +2023,7 @@ class ProfilePage(BasePage):
         if files is None:
             files, _ = QFileDialog.getOpenFileNames(
                 self, "Добавить в личную музыку", os.path.expanduser("~"),
-                "Аудиофайлы (*.mp3 *.flac *.ogg *.wav);;Все файлы (*)")
+                "Аудиофайлы (*.mp3 *.flac *.ogg *.wav *.m4a *.opus *.aac *.mp4 *.webm *.m4a *.opus *.aac *.mp4 *.webm);;Все файлы (*)")
         if not files:
             return
         added = store.profile_add_music(self.profile, files)
@@ -2031,7 +2031,7 @@ class ProfilePage(BasePage):
         self.render_music()
         self.sig.notify.emit(
             f"Добавлено в личную музыку: {len(added)}" if added
-            else "Ничего не добавлено (форматы: mp3, flac, ogg, wav)")
+            else "Ничего не добавлено (форматы: mp3, flac, ogg, wav, m4a, mp4, m4a, mp4)")
 
     def open_player_page(self):
         """Открывает страницу плеера/очереди и при необходимости загружает туда треки профиля."""

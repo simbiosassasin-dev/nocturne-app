@@ -289,9 +289,14 @@ class QueuePage(BasePage):
         btn_url = QPushButton("▶ Играть по ссылке")
         btn_url.setObjectName("primary")
         btn_url.clicked.connect(self._play_quick_url)
+        btn_file = QPushButton("📂 С диска")
+        btn_file.setToolTip("Добавить аудио или .mp4 с компьютера (можно также перетащить файлы в окно)")
+        btn_file.clicked.connect(self._pick_local_files)
         url_row.addWidget(self.quick_url, 1)
         url_row.addWidget(btn_url)
+        url_row.addWidget(btn_file)
         self.layout_.addLayout(url_row)
+        self.setAcceptDrops(True)
         self.now = card()
         nl = QHBoxLayout(self.now)
         self.rune = label("✦", "big")
@@ -330,6 +335,60 @@ class QueuePage(BasePage):
         tr = store.norm_track({"title": u.split("/")[-1] or u, "url": u, "source": "url"})
         self.quick_url.clear()
         self.sig.play_tracks.emit([tr], 0)
+
+    def _pick_local_files(self):
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Выбрать треки с компьютера",
+            "",
+            "Аудио и медиа (*.mp3 *.flac *.ogg *.wav *.m4a *.opus *.aac *.mp4 *.webm);;Все файлы (*)"
+        )
+        if files:
+            self._add_local_paths(files)
+
+    def _add_local_paths(self, paths_list):
+        import os
+        exts = getattr(store, "MUSIC_EXTS", (".mp3", ".flac", ".ogg", ".wav", ".m4a", ".opus", ".aac", ".mp4", ".webm"))
+        tracks = []
+        for raw in paths_list:
+            if os.path.isdir(raw):
+                for root, _, names in os.walk(raw):
+                    for n in sorted(names):
+                        if n.lower().endswith(exts):
+                            fp = os.path.join(root, n)
+                            tracks.append(store.norm_track({"title": os.path.splitext(n)[0], "url": fp, "source": "local"}))
+            elif os.path.isfile(raw) and raw.lower().endswith(exts):
+                tracks.append(store.norm_track({"title": os.path.splitext(os.path.basename(raw))[0], "url": raw, "source": "local"}))
+        if not tracks:
+            self.sig.notify.emit("Подходящие аудио/mp4 файлы не найдены")
+            return
+        q = player.load_queue()
+        items = q.get("items") or []
+        was_empty = len(items) == 0
+        items.extend(tracks)
+        q["items"] = items
+        if was_empty:
+            q["index"] = 0
+        player.save_queue(q)
+        self.reload()
+        if was_empty or not player.is_running():
+            player.playindex(0 if was_empty else max(0, len(items) - len(tracks)))
+        self.sig.notify.emit(f"Добавлено треков: {len(tracks)}")
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        if event.mimeData().hasUrls():
+            paths_list = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+            if paths_list:
+                self._add_local_paths(paths_list)
+                event.acceptProposedAction()
+                return
+        super().dropEvent(event)
 
     def reload(self):
         q = player.load_queue()

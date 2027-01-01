@@ -574,7 +574,7 @@ def profile_display_name(profile=None):
 
 # --- Этап 6: личная музыка профиля ---
 
-MUSIC_EXTS = (".mp3", ".flac", ".ogg", ".wav")
+MUSIC_EXTS = (".mp3", ".flac", ".ogg", ".wav", ".m4a", ".opus", ".aac", ".mp4", ".webm")
 
 
 def profile_music_dir():
