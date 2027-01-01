@@ -282,6 +282,9 @@ class MusicFullDialog(QDialog):
 
     def play_selected(self):
         t = self._selected()
+        if t is None and self.listw.count() > 0:
+            self.listw.setCurrentRow(0)
+            t = self._selected()
         if t:
             self.page.play_music(t)
 
@@ -828,17 +831,24 @@ class ProfilePage(BasePage):
         self.btn_badges = QPushButton("✓ Бейджи")
         self.btn_badges.setToolTip("Значки YouTube / TikTok / Музыкант")
         self.btn_badges.clicked.connect(self.open_badges_editor)
-        for b in (self.btn_cover, self.btn_avatar, self.btn_frame, self.btn_emblem, self.btn_badges):
+        for b in (self.btn_cover, self.btn_avatar, self.btn_frame):
             edits.addWidget(b)
         self.offset_label = label("Сдвиг", "muted")
         edits.addWidget(self.offset_label)
         self.offset = QSlider(Qt.Horizontal)
         self.offset.setRange(-100, 100)
-        self.offset.setFixedWidth(110)
+        self.offset.setFixedWidth(96)
         self.offset.valueChanged.connect(self.save_offset)
         edits.addWidget(self.offset)
         edits.addStretch(1)
         info.addLayout(edits)
+
+        edits2 = QHBoxLayout()
+        edits2.setSpacing(6)
+        edits2.addWidget(self.btn_emblem)
+        edits2.addWidget(self.btn_badges)
+        edits2.addStretch(1)
+        info.addLayout(edits2)
         row.addLayout(info, 1)
         top.addLayout(row)
         self.layout_.addWidget(self.profile_head)
@@ -2004,18 +2014,28 @@ class ProfilePage(BasePage):
             else "Ничего не добавлено (форматы: mp3, flac, ogg, wav)")
 
     def open_player_page(self):
-        """Открывает страницу плеера/очереди (глобальный плеербар остаётся внизу)."""
+        """Открывает страницу плеера/очереди и при необходимости загружает туда треки профиля."""
+        q = player.load_queue()
+        tracks = [t for t in (self.profile.get("music") or []) if store.profile_music_alive(t)]
+        if not (q.get("items") or []) and tracks:
+            self.sig.play_tracks.emit(tracks, 0)
         win = self.window()
         select = getattr(win, "select", None)
         if callable(select):
             select("queue")
 
     def play_music(self, track):
-        """Клик по треку — воспроизведение через нижний плеер приложения."""
+        """Клик по треку — воспроизведение всей личной музыки начиная с выбранного трека."""
         if not store.profile_music_alive(track):
             self.sig.notify.emit("Файл трека недоступен")
             return
-        self.sig.play_tracks.emit([track], 0)
+        tracks = [t for t in (self.profile.get("music") or []) if store.profile_music_alive(t)]
+        if not tracks:
+            self.sig.play_tracks.emit([track], 0)
+            return
+        tid = str((track or {}).get("id") or "")
+        idx = next((i for i, x in enumerate(tracks) if str(x.get("id") or "") == tid), 0)
+        self.sig.play_tracks.emit(tracks, idx)
 
     def remove_music(self, track):
         key = str((track or {}).get("id") or "")

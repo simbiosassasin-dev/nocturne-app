@@ -118,6 +118,35 @@ def _clean_url(value):
     return url
 
 
+def validate_badge_url(bid, value):
+    """Проверяет, что ссылка соответствует площадке бейджа (YouTube / TikTok / Музыкант)."""
+    from urllib.parse import urlparse
+    url = _clean_url(value)
+    if bid == BADGE_YOUTUBE:
+        if not url:
+            raise ValueError("Укажи ссылку на канал YouTube")
+        pr = urlparse(url)
+        host = (pr.netloc or "").lower().split(":")[0]
+        if host.startswith("www."):
+            host = host[4:]
+        if host not in ("youtube.com", "https://youtube.com", "youtu.be") or len(pr.path.strip("/")) < 1:
+            raise ValueError("Ссылка должна вести на YouTube (youtube.com или youtu.be)")
+    elif bid == BADGE_TIKTOK:
+        if not url:
+            raise ValueError("Укажи ссылку на профиль TikTok")
+        pr = urlparse(url)
+        host = (pr.netloc or "").lower().split(":")[0]
+        if host.startswith("www."):
+            host = host[4:]
+        if host not in ("tiktok.com", "https://tiktok.com", "https://tiktok.com") or len(pr.path.strip("/")) < 1:
+            raise ValueError("Ссылка должна вести на TikTok (tiktok.com)")
+    elif bid == BADGE_MUSICIAN and url:
+        pr = urlparse(url)
+        if pr.scheme not in ("http", "https") or not pr.netloc:
+            raise ValueError("Укажи корректную ссылку профиля музыканта")
+    return url
+
+
 # ---------------------------------------------------------------------------
 # Ключи и режим владельца
 # ---------------------------------------------------------------------------
@@ -215,7 +244,7 @@ def sign_badge(bid, url="", node_id=None, key=None, iat=None):
         raise ValueError("unknown_badge")
     node_id = str(node_id or current_node_id())
     iat = int(time.time()) if iat is None else int(iat)
-    url = _clean_url(url)
+    url = validate_badge_url(bid, url)
     key = key or load_owner_key()
     sig = hmac.new(key, _signing_message(node_id, bid, url, iat), hashlib.sha256).hexdigest()
     return {"id": bid, "url": url, "node": node_id, "iat": iat, "sig": sig}

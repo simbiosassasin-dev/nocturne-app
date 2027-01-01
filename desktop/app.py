@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import sys
+import shutil
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -97,6 +98,79 @@ def app_icon():
         painter.end()
         return QIcon(pix)
     return QIcon()
+
+
+class QtAudioBackend(player.AudioBackend):
+    """Встроенный фолбэк-плеер на PySide6.QtMultimedia (работает без mpv.exe)."""
+    name = "qt"
+
+    def __init__(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+        self._QUrl = QUrl
+        self._mp = QMediaPlayer()
+        self._ao = QAudioOutput()
+        self._ao.setVolume(1.0)
+        self._mp.setAudioOutput(self._ao)
+        self._ended = False
+        self._mp.mediaStatusChanged.connect(self._on_status)
+
+    def _on_status(self, st):
+        from PySide6.QtMultimedia import QMediaPlayer
+        if st == QMediaPlayer.MediaStatus.EndOfMedia:
+            self._ended = True
+
+    def start(self, track, play_url, paused=False):
+        self._ended = False
+        u = self._QUrl.fromLocalFile(play_url) if os.path.exists(str(play_url)) else self._QUrl(str(play_url))
+        self._mp.setSource(u)
+        if paused:
+            self._mp.pause()
+        else:
+            self._mp.play()
+        return {"pid": os.getpid()}
+
+    def stop(self):
+        self._ended = False
+        self._mp.stop()
+
+    def running(self):
+        from PySide6.QtMultimedia import QMediaPlayer
+        return self._mp.playbackState() != QMediaPlayer.PlaybackState.StoppedState
+
+    def poll(self):
+        from PySide6.QtMultimedia import QMediaPlayer
+        st = self._mp.playbackState()
+        pos = max(0, int(self._mp.position() // 1000))
+        dur = max(0, int(self._mp.duration() // 1000))
+        d = {"pos": pos, "paused": st == QMediaPlayer.PlaybackState.PausedState}
+        if dur > 0:
+            d["dur"] = dur
+        if self._ended:
+            d["ended"] = True
+        return d
+
+    def toggle(self):
+        from PySide6.QtMultimedia import QMediaPlayer
+        if self._mp.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self._mp.pause()
+        else:
+            self._mp.play()
+
+    def set_pause(self, paused):
+        if paused:
+            self._mp.pause()
+        else:
+            self._mp.play()
+
+    def seek_rel(self, sec):
+        self._mp.setPosition(max(0, int(self._mp.position() + float(sec) * 1000)))
+
+    def seek_abs(self, sec):
+        self._mp.setPosition(max(0, int(float(sec) * 1000)))
+
+    def set_volume(self, vol):
+        self._ao.setVolume(max(0.0, min(1.0, float(vol) / 100.0)))
 
 
 class MainWindow(QMainWindow):
@@ -348,6 +422,11 @@ class MainWindow(QMainWindow):
         self.reload_all()
         self.manager.start()
 
+        if shutil.which("mpv") is None:
+            try:
+                player.set_backend(QtAudioBackend())
+            except Exception:
+                pass
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(400)
