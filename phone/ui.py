@@ -1726,11 +1726,19 @@ class NocturneApp:
                 if isinstance(dest, Exception):
                     self._upd_status_txt = f"Ошибка скачивания: {dest}"
                 else:
-                    self._upd_status_txt = f"APK скачан: {dest}"
+                    self._upd_status_txt = f"APK сохранён: {dest}. Открываем установку…"
+                    opened = False
                     try:
                         self.page.launch_url("file://" + dest)
+                        opened = True
                     except Exception:
-                        pass
+                        opened = False
+                    if not opened and item.get("download_url"):
+                        try:
+                            self.page.launch_url(str(item["download_url"]))
+                            self._upd_status_txt = "Открыта загрузка APK в браузере для установки"
+                        except Exception:
+                            pass
                 self.redraw()
 
             try:

@@ -75,6 +75,7 @@ def fetch_releases(timeout=10):
             "size": int(target_asset.get("size") or 0),
             "is_latest": str(rel.get("tag_name") or "") == "latest-apk",
         })
+    out.sort(key=lambda x: (0 if x.get("is_latest") else 1))
     return out
 
 
