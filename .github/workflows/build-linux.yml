@@ -1,0 +1,72 @@
+name: Build Linux deb
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - "core/**"
+      - "assets/**"
+      - "packaging/**"
+      - "requirements.txt"
+      - ".github/workflows/build-linux.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nocturne-deb-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils dpkg-dev file
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller pillow qrcode
+
+      - name: Build onedir with PyInstaller
+        run: pyinstaller packaging/nocturne.spec --noconfirm
+
+      - name: Build nocturne_amd64.deb
+        run: |
+          chmod 0755 packaging/linux/build_deb.sh
+          bash packaging/linux/build_deb.sh 2.15.0 amd64
+
+      - name: Validate package
+        run: |
+          DEB=packaging/linux/nocturne_amd64.deb
+          test -f "$DEB"
+          dpkg-deb --info "$DEB" | grep -E "Package: nocturne|Architecture: amd64|Version: 2.15.0"
+          dpkg-deb --contents "$DEB" | grep -E "opt/nocturne/Nocturne$|usr/bin/nocturne|applications/nocturne.desktop|hicolor/256x256/apps/nocturne.png"
+
+      - name: Upload deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nocturne_amd64
+          path: packaging/linux/nocturne_amd64.deb
+          retention-days: 90
+
+      - name: Publish to GitHub Release (alongside Nocturne.apk)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: Nocturne · последние сборки (APK + десктоп)
+          files: packaging/linux/nocturne_amd64.deb

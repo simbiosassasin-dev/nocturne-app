@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Nocturne
+GenericName=Nocturne Music
+Comment=Готический музыкальный плеер: поиск, плейлисты, история, стикеры и друзья
+Exec=nocturne
+Icon=nocturne
+Terminal=false
+Categories=Audio;Music;Player;AudioVideo;
+Keywords=nocturne;music;mpv;deezer;youtube;
+StartupNotify=true
+StartupWMClass=Nocturne

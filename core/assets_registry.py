@@ -8,13 +8,38 @@
 import copy
 import json
 import os
+import sys
 
 from . import paths
 
 _pack_cache = None
 
 
+def _candidate_roots():
+    roots = []
+    env_root = os.environ.get("NOCTURNE_RESOURCE_ROOT")
+    if env_root:
+        roots.append(os.path.abspath(os.path.expanduser(env_root)))
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        meipass = str(getattr(sys, "_MEIPASS", "") or "")
+        # PyInstaller 6 onedir: данные лежат в _internal; старые/onefile — в _MEIPASS.
+        roots.extend([
+            os.path.join(exe_dir, "_internal"),
+            exe_dir,
+            meipass,
+            os.path.join(meipass, "_internal"),
+        ])
+    # Обычный запуск из исходников: корень репозитория (родитель core/).
+    roots.append(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    return roots
+
+
 def repo_root():
+    """Корень ресурсов (каталог с assets/). Учитывает PyInstaller и NOCTURNE_RESOURCE_ROOT."""
+    for cand in _candidate_roots():
+        if cand and os.path.isdir(os.path.join(cand, "assets")):
+            return cand
     return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 

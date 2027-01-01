@@ -49,3 +49,9 @@ build/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# --- Установщики и артефакты упаковки (Этап 13, Задача 2) ---
+installer-output/
+packaging/linux/pkg/
+packaging/linux/*.deb
+packaging/windows/Output/
