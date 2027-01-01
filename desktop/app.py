@@ -400,7 +400,7 @@ class MainWindow(QMainWindow):
         # Задача 3: отдельный пункт «Плеер» убран из бокового меню ПК — вход
         # в плеер/очередь находится в Профиле (кнопка «▶ Плеер» карточки Музыка).
         # Сама страница queue и нижний плеербар остаются (select("queue") работает).
-        for _hidden_key in ("queue", "playlists", "sources", "settings", "sync"):
+        for _hidden_key in ("queue", "playlists", "sources", "sync"):
             _nb = self.nav_buttons.get(_hidden_key)
             if _nb is not None:
                 _nb.setVisible(False)
