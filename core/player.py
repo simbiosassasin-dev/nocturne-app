@@ -86,6 +86,7 @@ class MpvBackend(AudioBackend):
             "--user-agent=Mozilla/5.0",
             "--force-window=no", "--audio-display=no",
             "--cache=yes", "--demuxer-max-bytes=120M",
+            "--volume=" + str(max(0, min(100, int(store.load_prefs().get("volume", 100))))),
         ]
         if paused:
             cmd.append("--pause=yes")
