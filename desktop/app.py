@@ -183,7 +183,9 @@ class MainWindow(QMainWindow):
         self.resize(1240, 800)
         # Этап 7: допускаем узкие окна (< 1000 px) — правая колонка
         # в этом режиме перетекает в ленту профиля
-        self.setMinimumSize(840, 600)
+        self.setMinimumSize(340, 300)
+        self._ui_scale = max(0.75, min(1.65, float(store.load_prefs().get("ui_scale", 1.0))))
+        self._scale_anim = None
         self.bridge = Bridge()
         self.signals = v.ViewSignals()
         self.manager = sync_mod.SyncManager(on_update=lambda: self.bridge.data_changed.emit())
@@ -222,10 +224,20 @@ class MainWindow(QMainWindow):
         self.pages = {}
         self.page_order = []
 
+        sync_zoom_row = QHBoxLayout()
+        sync_zoom_row.setContentsMargins(0, 0, 0, 0)
+        sync_zoom_row.setSpacing(6)
         self.sync_badge = QPushButton("● Синхронизация")
         self.sync_badge.setObjectName("nav")
         self.sync_badge.clicked.connect(lambda: self.select("sync"))
-        sl.addWidget(self.sync_badge)
+        sync_zoom_row.addWidget(self.sync_badge, 1)
+        self.btn_zoom = QPushButton(f"🔍 {int(round(self._ui_scale * 100))}%")
+        self.btn_zoom.setObjectName("chip")
+        self.btn_zoom.setCursor(Qt.PointingHandCursor)
+        self.btn_zoom.setToolTip("Масштаб интерфейса (Ctrl + / Ctrl - / Ctrl 0)")
+        self.btn_zoom.clicked.connect(self._open_zoom_popup)
+        sync_zoom_row.addWidget(self.btn_zoom, 0)
+        sl.addLayout(sync_zoom_row)
         main.addWidget(self.sidebar)
 
         # --- Правая область (станет центральной колонкой сплиттера) ---
@@ -345,7 +357,7 @@ class MainWindow(QMainWindow):
         self.right_splitter.setChildrenCollapsible(False)
         self.right_splitter.addWidget(self.center)
         self.right_splitter.setStretchFactor(0, 1)
-        self.center.setMinimumWidth(360)
+        self.center.setMinimumWidth(0)
         main.addWidget(self.right_splitter, 1)
 
         # --- Экраны ---
@@ -602,11 +614,123 @@ class MainWindow(QMainWindow):
                 pm = loaded
         self.sidebar.set_bg(pm)
 
+    def _scaled_qss(self, raw_qss, scale):
+        import re
+        if abs(scale - 1.0) < 0.01:
+            return raw_qss
+        def _repl(m):
+            prop = m.group(1)
+            val = float(m.group(2))
+            scaled = max(1, int(round(val * scale)))
+            return f"{prop}: {scaled}px"
+        return re.sub(
+            r"(font-size|min-height|min-width|border-radius|padding-top|padding-bottom|padding-left|padding-right)\s*:\s*(\d+(?:\.\d+)?)px",
+            _repl,
+            raw_qss,
+        )
+
+    def _apply_ui_scale_instant(self, scale, persist=False):
+        self._ui_scale = max(0.75, min(1.65, float(scale)))
+        if persist:
+            store.save_prefs({"ui_scale": round(self._ui_scale, 3)})
+        if hasattr(self, "btn_zoom"):
+            self.btn_zoom.setText(f"🔍 {int(round(self._ui_scale * 100))}%")
+        if hasattr(self, "sidebar"):
+            self.sidebar.setFixedWidth(max(190, int(round(248 * self._ui_scale))))
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            f = app_inst.font()
+            base_pt = 10.0
+            f.setPointSizeF(max(7.5, round(base_pt * self._ui_scale, 1)))
+            app_inst.setFont(f)
+        prefs = store.load_prefs()
+        tid = prefs.get("theme", "gothic")
+        self.setStyleSheet(self._scaled_qss(themes.qss(tid), self._ui_scale))
+
+    def set_ui_scale(self, target_scale, animate=True):
+        target = max(0.75, min(1.65, float(target_scale)))
+        store.save_prefs({"ui_scale": round(target, 3)})
+        if not animate:
+            self._apply_ui_scale_instant(target, persist=False)
+            return
+        try:
+            from PySide6.QtCore import QVariantAnimation, QEasingCurve
+            if getattr(self, "_scale_anim", None) is not None:
+                self._scale_anim.stop()
+            anim_obj = QVariantAnimation(self)
+            anim_obj.setDuration(180)
+            anim_obj.setStartValue(float(getattr(self, "_ui_scale", 1.0)))
+            anim_obj.setEndValue(float(target))
+            anim_obj.setEasingCurve(QEasingCurve.OutCubic)
+            anim_obj.valueChanged.connect(lambda val: self._apply_ui_scale_instant(float(val), persist=False))
+            self._scale_anim = anim_obj
+            anim_obj.start()
+        except Exception:
+            self._apply_ui_scale_instant(target, persist=False)
+
+    def _open_zoom_popup(self):
+        from PySide6.QtWidgets import QMenu, QWidgetAction
+        menu = QMenu(self)
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(8)
+        top = QHBoxLayout()
+        lbl = v.label(f"Масштаб: {int(round(self._ui_scale * 100))}%", "title")
+        top.addWidget(lbl, 1)
+        btn_reset = QPushButton("100%")
+        btn_reset.setObjectName("chip")
+        btn_reset.clicked.connect(lambda: (slider.setValue(100), self.set_ui_scale(1.0, True)))
+        top.addWidget(btn_reset)
+        lay.addLayout(top)
+
+        row = QHBoxLayout()
+        btn_minus = QPushButton("−")
+        btn_minus.setFixedSize(30, 28)
+        slider = QSlider(Qt.Horizontal)
+        slider.setRange(75, 165)
+        slider.setSingleStep(5)
+        slider.setPageStep(10)
+        slider.setMinimumWidth(160)
+        slider.setValue(int(round(self._ui_scale * 100)))
+        btn_plus = QPushButton("+")
+        btn_plus.setFixedSize(30, 28)
+        row.addWidget(btn_minus)
+        row.addWidget(slider, 1)
+        row.addWidget(btn_plus)
+        lay.addLayout(row)
+
+        presets = QHBoxLayout()
+        for pct in (90, 100, 125, 150):
+            pb = QPushButton(f"{pct}%")
+            pb.setObjectName("chip")
+            pb.clicked.connect(lambda _=False, p_val=pct: (slider.setValue(p_val), self.set_ui_scale(p_val / 100.0, True)))
+            presets.addWidget(pb)
+        lay.addLayout(presets)
+
+        def _on_slide(val):
+            lbl.setText(f"Масштаб: {val}%")
+            self._apply_ui_scale_instant(val / 100.0, persist=True)
+
+        slider.valueChanged.connect(_on_slide)
+        btn_minus.clicked.connect(lambda: slider.setValue(max(75, slider.value() - 10)))
+        btn_plus.clicked.connect(lambda: slider.setValue(min(165, slider.value() + 10)))
+
+        act = QWidgetAction(menu)
+        act.setDefaultWidget(box)
+        menu.addAction(act)
+        menu.exec(self.btn_zoom.mapToGlobal(self.btn_zoom.rect().topLeft()))
+
     def apply_theme(self):
         prefs = store.load_prefs()
         tid = prefs.get("theme", "gothic")
         mode = themes.active_mode()
-        self.setStyleSheet(themes.qss(tid))
+        self._ui_scale = max(0.75, min(1.65, float(prefs.get("ui_scale", getattr(self, "_ui_scale", 1.0)))))
+        if hasattr(self, "btn_zoom"):
+            self.btn_zoom.setText(f"🔍 {int(round(self._ui_scale * 100))}%")
+        if hasattr(self, "sidebar"):
+            self.sidebar.setFixedWidth(max(190, int(round(248 * self._ui_scale))))
+        self.setStyleSheet(self._scaled_qss(themes.qss(tid), self._ui_scale))
         # кнопка-переключатель: иконка показывает тему, в которую переключимся
         if hasattr(self, "btn_theme"):
             self.btn_theme.setText("🌙" if mode == themes.LIGHT_MODE else "☀️")
