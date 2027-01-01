@@ -38,7 +38,7 @@ class GroupPage(BasePage):
         hl_main.setSpacing(8)
 
         self.cover_lbl = QLabel()
-        self.cover_lbl.setFixedHeight(148)
+        self.cover_lbl.setFixedHeight(270)
         self.cover_lbl.setAlignment(Qt.AlignCenter)
         self.cover_lbl.setStyleSheet(
             "border-top-left-radius: 10px; border-top-right-radius: 10px; "
@@ -173,7 +173,7 @@ class GroupPage(BasePage):
         if cover and os.path.isfile(cover):
             pm = QPixmap(cover)
             if not pm.isNull():
-                scaled = pm.scaled(1100, 148, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                scaled = pm.scaled(1280, 270, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
                 self.cover_lbl.setPixmap(scaled)
         else:
             self.cover_lbl.clear()
