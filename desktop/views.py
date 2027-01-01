@@ -121,6 +121,9 @@ def tracks_table(t, items, cols=("title", "artist", "source", "dur")):
         row(t, vals, it)
 
 
+
+
+
 class BasePage(QWidget):
     title = ""
 
@@ -139,6 +142,25 @@ class BasePage(QWidget):
         else:
             h.addStretch(1)
         self.layout_.addLayout(h)
+
+
+    def music_nav_bar(self, active_key):
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+        for key, title in [("queue", "▶ Очередь и плеер"), ("playlists", "♫ Плейлисты"), ("sources", "⚯ Источники и ссылки")]:
+            b = QPushButton(title)
+            if key == active_key:
+                b.setObjectName("primary")
+            else:
+                b.setObjectName("chip")
+            b.clicked.connect(lambda _=False, k=key: self.window().select(k) if hasattr(self.window(), "select") else None)
+            bar.addWidget(b)
+        bar.addStretch(1)
+        back = QPushButton("← В профиль")
+        back.setObjectName("chip")
+        back.clicked.connect(lambda: self.window().select("profile") if hasattr(self.window(), "select") else None)
+        bar.addWidget(back)
+        self.layout_.addLayout(bar)
 
 
 # --- Поиск ---
@@ -252,24 +274,6 @@ class SearchPage(BasePage):
 
 
 # --- Очередь / плеер ---
-
-    def music_nav_bar(self, active_key):
-        bar = QHBoxLayout()
-        bar.setSpacing(6)
-        for key, title in [("queue", "▶ Очередь и плеер"), ("playlists", "♫ Плейлисты"), ("sources", "⚯ Источники и ссылки")]:
-            b = QPushButton(title)
-            if key == active_key:
-                b.setObjectName("primary")
-            else:
-                b.setObjectName("chip")
-            b.clicked.connect(lambda _=False, k=key: self.window().select(k) if hasattr(self.window(), "select") else None)
-            bar.addWidget(b)
-        bar.addStretch(1)
-        back = QPushButton("← В профиль")
-        back.setObjectName("chip")
-        back.clicked.connect(lambda: self.window().select("profile") if hasattr(self.window(), "select") else None)
-        bar.addWidget(back)
-        self.layout_.addLayout(bar)
 
 class QueuePage(BasePage):
     title = "Плеер"
