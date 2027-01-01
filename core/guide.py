@@ -2,6 +2,7 @@
 import json
 import random
 import re
+import socket
 import urllib.parse
 import urllib.request
 
@@ -37,23 +38,21 @@ OFFLINE_TEMPLATES = {
     ],
 }
 
-UA = "NocturneApp/2.15 (Desktop; Linux)"
+UA = "NocturneApp/2.15 (Linux; Python)"
 
 
-def _http_get_json(url, timeout=4.0):
+def _http_get_json(url, timeout=4.5):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", "ignore"))
 
 
-def _check_online(timeout=2.5):
-    """Быстрая проверка реального доступа в интернет."""
-    for host, path in (("ru.wikipedia.org", "/w/api.php?action=query&meta=siteinfo&format=json"),
-                       ("https://duckduckgo.com", "/?q=test&format=json")):
+def _check_online(timeout=2.0):
+    """Быстрая проверка интернета через TCP-соединение (не зависит от блокировок и SSL)."""
+    for host, port in (("77.88.8.8", 53), ("1.1.1.1", 53), ("8.8.8.8", 53)):
         try:
-            url = urllib.parse.urlunsplit(("https", host, path.split("?")[0], path.split("?")[1], ""))
-            _http_get_json(url, timeout=timeout)
-            return True
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
         except Exception:
             continue
     return False
@@ -70,7 +69,7 @@ def _clean_query(text):
     return q or str(text or "").strip(" ?!.")
 
 
-def _search_wikipedia(query, timeout=4.0):
+def _search_wikipedia(query, timeout=4.5):
     """Ищет статью в русской (а при неудаче — английской) Википедии."""
     q = _clean_query(query)
     if len(q) < 2:
@@ -84,7 +83,7 @@ def _search_wikipedia(query, timeout=4.0):
                 "srlimit": 1,
                 "format": "json",
             })
-            url = urllib.parse.urlunsplit(("https", f"{lang}.wikipedia.org", "/w/api.php", qs, ""))
+            url = f"https://{lang}.wikipedia.org/w/api.php?{qs}"
             data = _http_get_json(url, timeout=timeout)
             hits = data.get("query", {}).get("search") or []
             if not hits:
@@ -101,7 +100,7 @@ def _search_wikipedia(query, timeout=4.0):
                 "titles": title,
                 "format": "json",
             })
-            url2 = urllib.parse.urlunsplit(("https", f"{lang}.wikipedia.org", "/w/api.php", qs2, ""))
+            url2 = f"https://{lang}.wikipedia.org/w/api.php?{qs2}"
             data2 = _http_get_json(url2, timeout=timeout)
             pages = data2.get("query", {}).get("pages") or {}
             for pdata in pages.values():
@@ -113,14 +112,14 @@ def _search_wikipedia(query, timeout=4.0):
     return ""
 
 
-def _search_ddg(query, timeout=3.5):
+def _search_ddg(query, timeout=4.0):
     """Запрашивает краткую справку из DuckDuckGo Instant Answer API."""
     q = _clean_query(query)
     if len(q) < 2:
         return ""
     try:
         qs = urllib.parse.urlencode({"q": q, "format": "json", "no_html": 1, "skip_disambig": 1})
-        url = urllib.parse.urlunsplit(("https", "https://duckduckgo.com", "/", qs, ""))
+        url = f"https://duckduckgo.com?{qs}"
         data = _http_get_json(url, timeout=timeout)
         ans = str(data.get("AbstractText") or data.get("Answer") or "").strip()
         if ans:
@@ -135,7 +134,6 @@ def _online_conversational_reply(user_text, history=None):
     raw = str(user_text or "").strip()
     low = raw.lower()
 
-    # 1. Приветствия и смол-ток в онлайне
     if re.fullmatch(r"(привет|здравствуй|здравствуйте|хай|ку|здаров|smile|смайл)[!.,?\s]*", low):
         return random.choice([
             "Привет! Я в сети и готова поболтать или найти для тебя что-нибудь интересное. О чём поговорим?",
@@ -156,11 +154,9 @@ def _online_conversational_reply(user_text, history=None):
             "а без сети подскажу по функциям приложения и отправлю стикеры."
         )
 
-    # 2. Вопросы про само приложение Nocturne
     if any(w in low for w in ("nocturne", "ноктурн", "добавить друга", "nocturne id")):
         return random.choice(OFFLINE_TEMPLATES["nocturne"])
 
-    # 3. Поиск фактической информации в сети (Википедия + DuckDuckGo)
     fact = _search_wikipedia(raw) or _search_ddg(raw)
     if fact:
         intro = random.choice([
@@ -170,7 +166,6 @@ def _online_conversational_reply(user_text, history=None):
         ])
         return intro + fact
 
-    # 4. Поддержание свободного диалога, если это не энциклопедический запрос
     if "?" in raw:
         return (
             f"Интересный вопрос про «{_clean_query(raw)}»! "
@@ -178,9 +173,9 @@ def _online_conversational_reply(user_text, history=None):
         )
 
     return random.choice([
-        f"Поняла тебя! Расскажи подробнее, что думаешь об этом — я внимательно слушаю.",
-        f"Звучит любопытно. Хочешь, поищу по этой теме факты в сети или просто обсудим?",
-        f"Я на связи и читаю твои мысли. Продолжай — о чём ещё поговорим?",
+        "Поняла тебя! Расскажи подробнее, что думаешь об этом — я внимательно слушаю.",
+        "Звучит любопытно. Хочешь, поищу по этой теме факты в сети или просто обсудим?",
+        "Я на связи и читаю твои мысли. Продолжай — о чём ещё поговорим?",
     ])
 
 
