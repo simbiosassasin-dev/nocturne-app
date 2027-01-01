@@ -40,15 +40,8 @@ OFFLINE_TEMPLATES = {
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-
-def _http_get_json(url, timeout=4.5):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", "ignore"))
-
-
-def _check_online(timeout=2.0):
-    """Быстрая проверка интернета через TCP-соединение (не зависит от блокировок и SSL)."""
+def _check_online(timeout=1.8):
+    """Быстрая проверка интернета через TCP-соединение."""
     for host, port in (("77.88.8.8", 53), ("1.1.1.1", 53), ("8.8.8.8", 53)):
         try:
             with socket.create_connection((host, port), timeout=timeout):
@@ -57,17 +50,15 @@ def _check_online(timeout=2.0):
             continue
     return False
 
-
 def _clean_query(text):
     q = str(text or "").strip()
     q = re.sub(
-        r"^(привет|смайл|smile|hollow\s*guide|скажи|расскажи|найди|поищи|что\s+такое|кто\s+такой|кто\s+такая|загугли|погугли)[,\s!?:.-]+",
+        r"^(привет|смайл|smile|hollow\s*guide|скажи|расскажи|найди|поищи|загугли|погугли)[,\s!?:.-]+",
         "",
         q,
         flags=re.IGNORECASE,
     ).strip(" ?!.")
     return q or str(text or "").strip(" ?!.")
-
 
 def _strip_tags(html_text):
     t = re.sub(r"<[^>]+>", " ", str(html_text or ""))
@@ -78,93 +69,42 @@ def _strip_tags(html_text):
         .replace("&gt;", ">")
         .replace("&#39;", "'")
         .replace("&nbsp;", " ")
+        .replace("&mdash;", "—")
+        .replace("&ndash;", "–")
     )
     return re.sub(r"\s+", " ", t).strip()
 
-
-def _search_mediawiki(domain, query, timeout=4.0):
-    """Ищет статью через MediaWiki API (RuWiki / Wikipedia)."""
+def _search_facts(query, timeout=5.0):
+    """Ищет реальные сниппеты в сети через DuckDuckGo HTML / Lite."""
     q = _clean_query(query)
     if len(q) < 2:
         return ""
-    try:
-        qs = urllib.parse.urlencode({
-            "action": "query",
-            "list": "search",
-            "srsearch": q,
-            "srlimit": 1,
-            "format": "json",
-        })
-        url = f"https://{domain}/w/api.php?{qs}"
-        data = _http_get_json(url, timeout=timeout)
-        hits = data.get("query", {}).get("search") or []
-        if not hits:
-            return ""
-        title = hits[0].get("title") or ""
-        if not title:
-            return ""
-        qs2 = urllib.parse.urlencode({
-            "action": "query",
-            "prop": "extracts",
-            "exintro": 1,
-            "explaintext": 1,
-            "exsentences": 3,
-            "titles": title,
-            "format": "json",
-        })
-        url2 = f"https://{domain}/w/api.php?{qs2}"
-        data2 = _http_get_json(url2, timeout=timeout)
-        pages = data2.get("query", {}).get("pages") or {}
-        for pdata in pages.values():
-            extract = str(pdata.get("extract") or "").strip()
-            if extract:
-                return f"{title}: {extract[:550]}"
-    except Exception:
-        pass
+    body = urllib.parse.urlencode({"q": q, "kl": "ru-ru"}).encode("utf-8")
+    headers = {
+        "User-Agent": UA,
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept-Language": "ru-RU,ru;q=0.9",
+    }
+    endpoints = [
+        ("https://duckduckgo.com", r'class="result__snippet"[^>]*>(.*?)</a>'),
+        ("https://duckduckgo.com", r'class=["\']result-snippet["\'][^>]*>(.*?)</td>'),
+    ]
+    for url, pattern in endpoints:
+        try:
+            req = urllib.request.Request(url, data=body, method="POST", headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                html = resp.read().decode("utf-8", "ignore")
+            snippets = re.findall(pattern, html, flags=re.S | re.I)
+            cleaned = []
+            for sn in snippets[:2]:
+                st = _strip_tags(sn)
+                if len(st) > 25 and st not in cleaned:
+                    cleaned.append(st)
+            if cleaned:
+                return " ".join(cleaned)[:580]
+        except Exception:
+            continue
     return ""
-
-
-def _search_ddg_lite(query, timeout=4.5):
-    """Парсит реальные сниппеты из DuckDuckGo Lite по любому запросу из сети."""
-    q = _clean_query(query)
-    if len(q) < 2:
-        return ""
-    try:
-        body = urllib.parse.urlencode({"q": q, "kl": "ru-ru"}).encode("utf-8")
-        req = urllib.request.Request(
-            "https://duckduckgo.com",
-            data=body,
-            method="POST",
-            headers={
-                "User-Agent": UA,
-                "Content-Type": "application/x-www-form-urlencoded",
-                "Accept-Language": "ru-RU,ru;q=0.9",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            html = resp.read().decode("utf-8", "ignore")
-        snippets = re.findall(r'class=["\']result-snippet["\'][^>]*>(.*?)</td>', html, flags=re.S | re.I)
-        cleaned = []
-        for sn in snippets[:2]:
-            st = _strip_tags(sn)
-            if len(st) > 25:
-                cleaned.append(st)
-        if cleaned:
-            return " ".join(cleaned)[:550]
-    except Exception:
-        pass
-    return ""
-
-
-def _search_facts(query):
-    """Многоступенчатый поиск фактов: RuWiki -> DuckDuckGo Lite -> Wikipedia."""
-    return (
-        _search_mediawiki("ru.ruwiki.ru", query)
-        or _search_ddg_lite(query)
-        or _search_mediawiki("ru.wikipedia.org", query)
-        or _search_mediawiki("en.wikipedia.org", query)
-    )
-
 
 def _online_conversational_reply(user_text, history=None):
     """Формирует живой ответ собеседника с опорой на интернет-поиск."""
@@ -198,7 +138,7 @@ def _online_conversational_reply(user_text, history=None):
     if fact:
         intro = random.choice([
             "Вот что я нашла в сети:\n",
-            "Заглянула в энциклопедию — делюсь:\n",
+            "Заглянула в поиск — делюсь:\n",
             "По моим данным из сети:\n",
         ])
         return intro + fact
@@ -206,7 +146,7 @@ def _online_conversational_reply(user_text, history=None):
     if "?" in raw:
         return (
             f"Интересный вопрос про «{_clean_query(raw)}»! "
-            "Точной справки в открытой энциклопедии с ходу не нашлось, но давай обсудим — что именно тебя в этом интересует?"
+            "Точной справки в выдаче с ходу не нашлось, но давай обсудим — что именно тебя в этом интересует?"
         )
 
     return random.choice([
@@ -214,7 +154,6 @@ def _online_conversational_reply(user_text, history=None):
         "Звучит любопытно. Хочешь, поищу по этой теме факты в сети или просто обсудим?",
         "Я на связи и читаю твои мысли. Продолжай — о чём ещё поговорим?",
     ])
-
 
 def _offline_reply(user_text, idx=0):
     low = str(user_text or "").lower().strip()
@@ -230,7 +169,6 @@ def _offline_reply(user_text, idx=0):
     if not low:
         return "", sticker
     return random.choice(OFFLINE_TEMPLATES["default"]), (sticker if idx % 2 == 0 else None)
-
 
 def generate_reply(user_text, history=None, idx=0):
     """Возвращает dict: {'text': str, 'sticker': tuple|None, 'online': bool}."""
