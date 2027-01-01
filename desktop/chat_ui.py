@@ -221,6 +221,7 @@ class ChatPage(BasePage):
         left = QVBoxLayout()
         self.dialogs = QListWidget()
         self.dialogs.currentRowChanged.connect(self._row_changed)
+        self._stick_bottom = True
         for f in FRIENDS:
             # Этап 7: у «me» — Имя/Фамилия из профиля вместо «Избранное / Я»
             item = QListWidgetItem(f"●  {friend_display(f['id'])}")
@@ -637,7 +638,18 @@ class ChatPage(BasePage):
             item.setText(f"●  {friend_display(fid)}")
             item.setToolTip(friend_note(fid))
 
+    def _scroll_to_bottom(self):
+        bar = self.thread_scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        QTimer.singleShot(35, lambda: bar.setValue(bar.maximum()))
+        QTimer.singleShot(150, lambda: bar.setValue(bar.maximum()))
+
     def render(self):
+        if not getattr(self, "_range_hooked", False):
+            self._range_hooked = True
+            bar = self.thread_scroll.verticalScrollBar()
+            bar.rangeChanged.connect(lambda _mn, mx: bar.setValue(mx) if getattr(self, "_stick_bottom", True) else None)
+        self._stick_bottom = True
         while self.thread_vbox.count() > 1:
             it = self.thread_vbox.takeAt(0)
             if it.widget():
@@ -672,8 +684,7 @@ class ChatPage(BasePage):
             self.thread_vbox.insertWidget(self.thread_vbox.count() - 1, last)
         if animate and last is not None:
             anim.fade_in(last, 170)
-        bar = self.thread_scroll.verticalScrollBar()
-        QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
+        self._scroll_to_bottom()
 
     def build_message(self, m, spec, frame):
         host = QWidget()
