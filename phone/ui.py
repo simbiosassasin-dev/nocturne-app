@@ -3032,6 +3032,10 @@ class NocturneApp:
         ]
         if getattr(self, "friends_hub_open", False):
             children.append(self._friends_hub_panel())
+        else:
+            children.append(self._btn(
+                "Все друзья и приглашения →", self._friend_toggle_hub,
+                tone="plain", height=32, text_size=11, radius=9))
         return self._card(ft.Column(children, spacing=9), pad=13)
 
     # --- Этап 12: инвайт-коды и заявки в друзья (Flet) ---

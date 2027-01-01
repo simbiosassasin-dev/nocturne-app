@@ -574,6 +574,23 @@ class FriendsHubDialog(QDialog):
         send_row.addWidget(self.status_lbl, 1)
         root.addLayout(send_row)
 
+        root.addWidget(label("ВСЕ ДРУЗЬЯ", "gold"))
+        self.friend_search = QLineEdit()
+        self.friend_search.setPlaceholderText("Поиск по имени или ID…")
+        self.friend_search.textChanged.connect(self.refresh_friends_tab)
+        root.addWidget(self.friend_search)
+
+        self.all_friends_box = QVBoxLayout()
+        self.all_friends_box.setSpacing(6)
+        fr_host = QWidget()
+        fr_host.setLayout(self.all_friends_box)
+        fr_scroll = QScrollArea()
+        fr_scroll.setWidgetResizable(True)
+        fr_scroll.setFrameShape(QScrollArea.NoFrame)
+        fr_scroll.setMinimumHeight(140)
+        fr_scroll.setWidget(fr_host)
+        root.addWidget(fr_scroll, 1)
+
         root.addWidget(label("ВХОДЯЩИЕ ЗАЯВКИ", "gold"))
         self.requests_box = QVBoxLayout()
         self.requests_box.setSpacing(6)
@@ -594,6 +611,7 @@ class FriendsHubDialog(QDialog):
         root.addLayout(close_row)
 
         self._ensure_code()
+        self.refresh_friends_tab()
         self.refresh_requests()
 
     # --- код / QR ---
@@ -714,6 +732,83 @@ class FriendsHubDialog(QDialog):
         self._submit_invite_code(raw)
 
     # --- входящие ---
+
+    def _open_friend_chat(self, fid):
+        par = self.parent()
+        self.accept()
+        if par is not None and hasattr(par, "sig") and hasattr(par.sig, "open_chat"):
+            par.sig.open_chat.emit(fid)
+        elif hasattr(self.parent(), "page") and hasattr(self.parent().page, "sig"):
+            self.parent().page.sig.open_chat.emit(fid)
+
+    def _remove_friend(self, fid):
+        try:
+            pr = store.load_profile()
+            pr["friends"] = [f for f in (pr.get("friends") or []) if str(f.get("id")) != str(fid)]
+            store.save_profile(pr)
+        except Exception:
+            pass
+        self.refresh_friends_tab()
+
+    def refresh_friends_tab(self):
+        if not hasattr(self, "all_friends_box"):
+            return
+        self._clear_layout(self.all_friends_box)
+        q = (self.friend_search.text() if hasattr(self, "friend_search") else "").strip().lower()
+        rows = [dict(f) for f in FRIENDS]
+        known = {str(f.get("id")) for f in rows}
+        try:
+            for f in store.load_friends():
+                fid = str(f.get("id") or "")
+                if not fid or fid in known:
+                    continue
+                known.add(fid)
+                rows.append({
+                    "id": fid,
+                    "name": f.get("name") or fid,
+                    "state": f.get("state") or "online",
+                    "note": f.get("note") or ("Друг Nocturne" if f.get("confirmed") else "Заявка отправлена"),
+                })
+        except Exception:
+            pass
+        shown = 0
+        for f in rows:
+            fid = str(f.get("id") or "")
+            name = friend_display(fid)
+            note = friend_note(fid)
+            if q and q not in name.lower() and q not in fid.lower() and q not in note.lower():
+                continue
+            shown += 1
+            box = QFrame()
+            box.setObjectName("card")
+            hl = QHBoxLayout(box)
+            hl.setContentsMargins(8, 6, 8, 6)
+            hl.setSpacing(8)
+            spec, frame = friend_avatar(fid)
+            av = Avatar(30)
+            av.set_spec(spec)
+            av.set_frame(frame)
+            av.set_dot(f.get("state"))
+            hl.addWidget(av)
+            col = QVBoxLayout()
+            col.setSpacing(1)
+            col.addWidget(label(name, "title"))
+            col.addWidget(label(note, "muted"))
+            hl.addLayout(col, 1)
+            btn_chat = QPushButton("Написать")
+            btn_chat.setObjectName("chip")
+            btn_chat.clicked.connect(lambda _=False, x=fid: self._open_friend_chat(x))
+            hl.addWidget(btn_chat)
+            if fid not in ("me", "guide"):
+                btn_del = QPushButton("✕")
+                btn_del.setObjectName("chip")
+                btn_del.setToolTip("Удалить из друзей")
+                btn_del.setFixedWidth(30)
+                btn_del.clicked.connect(lambda _=False, x=fid: self._remove_friend(x))
+                hl.addWidget(btn_del)
+            self.all_friends_box.addWidget(box)
+        if not shown:
+            self.all_friends_box.addWidget(label("Друзья не найдены", "muted"))
 
     def _clear_layout(self, lay):
         while lay.count():
@@ -1027,7 +1122,10 @@ class ProfilePage(BasePage):
         fl.addLayout(self._friends_list_box)
         self._rebuild_friends_list()
         fl.addStretch(1)
-        fl.addWidget(label("Клик по другу открывает диалог", "wallHint", True))
+        self.friends_more = QPushButton("Открыть полный список →")
+        self.friends_more.setObjectName("nav")
+        self.friends_more.clicked.connect(self.open_friends_hub)
+        fl.addWidget(self.friends_more)
         self._friends_card = fr
         music_card = self._build_music_card()
         groups_card = self._build_groups_card()
