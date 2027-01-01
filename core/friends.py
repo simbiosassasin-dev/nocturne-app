@@ -26,6 +26,7 @@ import os
 import time
 import uuid
 
+from . import badges as badges_mod
 from . import paths, store
 
 INVITE_TTL_SEC = 7 * 24 * 3600          # код приглашения живёт неделю
@@ -268,7 +269,7 @@ def _request_core(invite_id, to_node, from_node, name, message, addresses, ts):
 
 
 def build_request_envelope(code, from_name=None, message="", addresses=None,
-                           avatar=None, frame=None, now=None):
+                           avatar=None, frame=None, badges=None, now=None):
     """Формирует подписанную заявку для отправки пригласившему."""
     parsed = parse_invite(code, now=now)
     claims, key = parsed["claims"], parsed["key"]
@@ -290,6 +291,8 @@ def build_request_envelope(code, from_name=None, message="", addresses=None,
     envelope["kind"] = FRIEND_REQUEST_KIND
     envelope["v"] = PROTOCOL_VERSION
     envelope["auth"] = auth
+    # Тематические бейджи профиля передаются в карточке друга.
+    envelope["badges"] = badges if badges is not None else badges_mod.badges_for_exchange()
     return envelope
 
 
@@ -371,6 +374,7 @@ def ingest_request(state, envelope, now=None):
         "addr": envelope.get("addr") or [],
         "avatar": envelope.get("avatar"),
         "frame": envelope.get("frame") or "none",
+        "badges": envelope.get("badges") or [],
         "state": "pending",
         "ts": int(envelope.get("ts") or now),
         "updated_ts": now,
@@ -431,6 +435,7 @@ def accept_request(state, request_id, now=None):
         pass
     _store_friend_extra(fid, node_id=fid,
                         avatar=req.get("avatar"), frame=req.get("frame") or "none",
+                        verified_badges=req.get("badges") or [],
                         accepted_ts=int(time.time()))
     req["state"] = "accepted"
     req["friend_id"] = fid
@@ -488,6 +493,7 @@ def apply_presence(state, records, now=None):
                 "name": str(rec.get("name") or "")[:60],
                 "avatar": rec.get("avatar"),
                 "frame": rec.get("frame") or "none",
+                "badges": rec.get("badges") or [],
                 "ts": ts or now,
             }
             changed += 1
@@ -530,7 +536,8 @@ def build_friends_packet(state, now=None):
         "ts": now,
         "presence": [{
             "node": node_id, "state": "online", "note": status,
-            "name": name, "avatar": avatar, "frame": frame, "ts": now,
+            "name": name, "avatar": avatar, "frame": frame,
+            "badges": badges_mod.badges_for_exchange(pr), "ts": now,
         }],
         "requests": [r.get("envelope") for r in list_requests(state, "out", "pending")
                      if r.get("envelope")],

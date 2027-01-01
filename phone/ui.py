@@ -14,10 +14,10 @@ import time
 
 import flet as ft
 
-from core import (assets_registry as ar, emoji as emoji_core, feed,
-                  friends as friends_mod, layout as layout_mod, paths, player,
-                  search as search_mod, seasons, store, sync as sync_mod,
-                  themes)
+from core import (assets_registry as ar, badges as badges_mod,
+                  emoji as emoji_core, feed, friends as friends_mod,
+                  layout as layout_mod, paths, player, search as search_mod,
+                  seasons, store, sync as sync_mod, themes)
 
 try:
     from audio import FletAudioBackend
@@ -251,6 +251,7 @@ class NocturneApp:
         self.group_form_open = False    # форма создания группы
         self.music_add_open = False    # форма добавления аудио в «Мою музыку»
         self.friends_hub_open = False  # Этап 12: инвайт/заявки в карточке Друзья
+        self.badges_editor_open = False  # Этап 13: редактор бейджей профиля
         self.friend_code_draft = ""
         self._friend_code_cache = None
         self._friend_qr_png = None
@@ -3213,6 +3214,116 @@ class NocturneApp:
                     overflow=ft.TextOverflow.ELLIPSIS, expand=True),
         ], spacing=7, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
+    # --- Этап 13: тематические бейджи верификации ---
+
+    def _badge_row(self, badges=None, size=20):
+        """Мини-бейджи YouTube/TikTok/Музыкант рядом с именем (Flet)."""
+        if badges is None:
+            try:
+                badges = badges_mod.get_badges()
+            except Exception:
+                badges = []
+        controls = []
+        for b in badges or []:
+            bid = str((b or {}).get("id") or "")
+            m = badges_mod.meta(bid)
+            if not m:
+                continue
+            url = str((b or {}).get("url") or "")
+            tip = m.get("tooltip", "Подтверждённый профиль")
+            controls.append(ft.Container(
+                content=ft.Text(m.get("glyph", "✓"), size=max(8, int(size * 0.52)),
+                                color=m.get("fg", "#fff"), weight=ft.FontWeight.W_800,
+                                text_align=ft.TextAlign.CENTER),
+                width=size, height=size, border_radius=size // 2,
+                alignment=ft.Alignment(0, 0), bgcolor=m.get("color", "#555"),
+                tooltip=tip, url=(url or None), ink=bool(url),
+                on_click=lambda e, mm=m, u=url: self._on_badge_tap(mm, u),
+            ))
+        return ft.Row(controls, spacing=4, tight=True,
+                      vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+    def _on_badge_tap(self, meta, url):
+        name = (meta or {}).get("label", "Профиль")
+        tip = (meta or {}).get("tooltip", "Подтверждённый профиль")
+        if url:
+            self.toast(f"{tip} · открываю ссылку")
+            return  # Container(url=...) сам открывает ссылку на клиенте
+        if (meta or {}).get("id") == badges_mod.BADGE_MUSICIAN:
+            self.toast("Подтверждённый музыкант · раздел «Моя музыка»")
+            try:
+                self._open_music_section()
+            except Exception:
+                pass
+        else:
+            self.toast(tip)
+
+    def _toggle_badges_editor(self, e=None):
+        self.badges_editor_open = not getattr(self, "badges_editor_open", False)
+        if self.badges_editor_open:
+            current = {b["id"]: b.get("url", "") for b in badges_mod.get_badges()}
+            self._badge_draft = {
+                bid: {"on": bid in current, "url": current.get(bid, "")}
+                for bid in badges_mod.BADGE_ORDER}
+        self.request_redraw(force=True)
+
+    def _badge_draft_toggle(self, bid, e):
+        self._badge_draft.setdefault(bid, {"on": False, "url": ""})
+        self._badge_draft[bid]["on"] = bool(e.control.value)
+
+    def _badge_draft_url(self, bid, e):
+        self._badge_draft.setdefault(bid, {"on": False, "url": ""})
+        self._badge_draft[bid]["url"] = str(e.control.value or "")
+
+    def _save_badges_editor(self, e=None):
+        draft = getattr(self, "_badge_draft", {}) or {}
+        data = []
+        for bid in badges_mod.BADGE_ORDER:
+            d = draft.get(bid) or {}
+            if d.get("on"):
+                data.append({"id": bid, "url": d.get("url", "")})
+        try:
+            badges_mod.save_badges(data)
+            self.profile = store.load_profile()
+            self.toast("Значки профиля сохранены")
+        except Exception as exc:
+            self.toast("Не удалось сохранить значки: " + str(exc)[:70])
+        self.badges_editor_open = False
+        self.request_redraw(force=True)
+
+    def _badges_editor_panel(self):
+        t = self._colors()
+        draft = getattr(self, "_badge_draft", {}) or {}
+        rows = []
+        for bid in badges_mod.BADGE_ORDER:
+            m = badges_mod.meta(bid)
+            d = draft.get(bid) or {"on": False, "url": ""}
+            rows.append(ft.Container(
+                content=ft.Column([
+                    ft.Row([
+                        ft.Container(
+                            content=ft.Text(m["glyph"], size=11, color=m.get("fg", "#fff"),
+                                            weight=ft.FontWeight.W_800,
+                                            text_align=ft.TextAlign.CENTER),
+                            width=22, height=22, border_radius=11,
+                            alignment=ft.Alignment(0, 0), bgcolor=m["color"]),
+                        ft.Checkbox(label=m["label"], value=bool(d.get("on")),
+                                    on_change=lambda e, x=bid: self._badge_draft_toggle(x, e)),
+                    ], spacing=8),
+                    self._input(value=d.get("url", ""),
+                                placeholder=m.get("url_hint") or "Ссылка (необязательно)",
+                                on_change=lambda e, x=bid: self._badge_draft_url(x, e),
+                                height=38, text_size=11),
+                ], spacing=5),
+                padding=8, border_radius=10,
+                bgcolor=hexrgba(t["panel2"], 0.5),
+                border=ft.Border.all(1, hexrgba(t["gold"], 0.16)),
+            ))
+        return ft.Column(rows + [
+            self._btn("Сохранить значки", self._save_badges_editor, tone="primary",
+                      height=40, text_size=12),
+        ], spacing=8)
+
     def _profile_main(self, st, q):
         t = self._colors()
         out = []
@@ -3235,8 +3346,13 @@ class NocturneApp:
                     ),
                 ),
                 ft.Column([
-                    ft.Text(self._profile_display_name(), size=17, weight=ft.FontWeight.W_700,
-                            color=t["bone"], max_lines=1),
+                    ft.Row([
+                        ft.Text(self._profile_display_name(), size=17,
+                                weight=ft.FontWeight.W_700, color=t["bone"],
+                                max_lines=1, expand=True,
+                                overflow=ft.TextOverflow.ELLIPSIS),
+                        self._badge_row(),
+                    ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                     self._muted(self._profile_display_bio(), size=12, max_lines=2),
                     ft.Text(f"Тема: {self._theme_name()} • Nocturne", size=11,
                             color=hexrgba(t["gold"], 0.9), max_lines=1),
@@ -3272,6 +3388,18 @@ class NocturneApp:
             self._btn("Сохранить имя", self._on_save_name, tone="primary",
                       height=40, expand=True, text_size=12),
         ], spacing=9), pad=14))
+
+        # Этап 13: тематические значки верификации
+        badge_children = [
+            self._card_head(ft.Icons.VERIFIED, "Значки верификации"),
+            self._muted("YouTube, TikTok и статус музыканта — значки появятся справа от имени.",
+                         size=11, max_lines=2),
+            self._btn("Настроить значки", self._toggle_badges_editor, tone="gold",
+                      height=36, text_size=11),
+        ]
+        if getattr(self, "badges_editor_open", False):
+            badge_children.append(self._badges_editor_panel())
+        out.append(self._card(ft.Column(badge_children, spacing=8), pad=14))
 
         rune_picker = []
         for r in PROFILE_RUNES:

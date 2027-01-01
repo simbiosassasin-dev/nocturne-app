@@ -425,6 +425,7 @@ DEFAULT_PROFILE = {
     "music": [],                         # личный плейлист профиля (Этап 6)
     "groups": [],                        # локальные группы/блоги (Этап 6)
     "friends": [],                       # друзья круга / P2P-контакты (Этап 8)
+    "verified_badges": [],               # Этап 13: youtube/tiktok/musician + ссылки
 }
 
 
@@ -472,6 +473,18 @@ def load_profile():
         rec["device"] = str(f.get("device") or "")
         friends.append(rec)
     out["friends"] = friends
+    raw_badges = out.get("verified_badges")
+    if not isinstance(raw_badges, list):
+        out["verified_badges"] = []
+    else:
+        clean_badges = []
+        for b in raw_badges:
+            if isinstance(b, str) and b:
+                clean_badges.append({"id": str(b), "url": ""})
+            elif isinstance(b, dict) and b.get("id"):
+                clean_badges.append({"id": str(b["id"]),
+                                     "url": str(b.get("url") or "")[:240]})
+        out["verified_badges"] = clean_badges
     return out
 
 

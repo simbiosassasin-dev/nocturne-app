@@ -11,16 +11,18 @@ import uuid
 
 from PySide6.QtCore import (QEasingCurve, QParallelAnimationGroup,
                             QPropertyAnimation, Qt, QPointF, QRectF, QSize,
-                            Signal)
-from PySide6.QtGui import (QColor, QIcon, QLinearGradient, QPainter, QPainterPath,
-                           QPen, QPixmap)
-from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox,
-                               QFileDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
+                            QUrl, Signal)
+from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QLinearGradient,
+                           QPainter, QPainterPath, QPen, QPixmap)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
+                               QDialogButtonBox, QFileDialog, QFrame,
+                               QGraphicsOpacityEffect, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMenu,
                                QPushButton, QScrollArea, QSlider, QTextEdit,
                                QVBoxLayout, QWidget)
 
 from core import assets_registry as ar
+from core import badges as badges_mod
 from core import friends as friends_mod
 from core import layout as bp
 from core import player, store, sync as sync_mod
@@ -335,6 +337,111 @@ class GroupDialog(QDialog):
 
 # --- Профиль ---
 
+class BadgeButton(QPushButton):
+    """Фирменный мини-бейдж верификации (YouTube/TikTok/Музыкант)."""
+
+    def __init__(self, badge, compact=False, on_activate=None, parent=None):
+        super().__init__(parent)
+        self.badge = dict(badge or {})
+        bid = self.badge.get("id")
+        m = badges_mod.meta(bid) or {}
+        self._url = str(self.badge.get("url") or "")
+        self._on_activate = on_activate
+        size = 18 if compact else 22
+        glyph = m.get("glyph", "✓")
+        color = m.get("color", "#555")
+        fg = m.get("fg", "#fff")
+        self.setText(glyph)
+        self.setFixedSize(size, size)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(m.get("tooltip", "Подтверждённый профиль"))
+        self.setStyleSheet(
+            f"QPushButton{{background:{color};color:{fg};border:none;"
+            f"border-radius:{size // 2}px;font-size:{9 if compact else 11}px;"
+            "font-weight:800;padding:0;}"
+            "QPushButton:hover{border:1px solid rgba(255,255,255,0.65);}")
+        self.clicked.connect(self._activate)
+
+    def _activate(self):
+        if callable(self._on_activate):
+            self._on_activate(self.badge)
+            return
+        if self._url:
+            QDesktopServices.openUrl(QUrl(self._url))
+
+
+class BadgesDialog(QDialog):
+    """Привязка и проверка тематических бейджей профиля."""
+
+    def __init__(self, profile_page, parent=None):
+        super().__init__(parent or profile_page)
+        self.page = profile_page
+        self.setWindowTitle("Значки верификации профиля")
+        self.setMinimumWidth(520)
+        self.rows = {}
+        root = QVBoxLayout(self)
+        root.setSpacing(10)
+        root.addWidget(label("ТЕМАТИЧЕСКИЕ ЗНАЧКИ", "gold"))
+        root.addWidget(label(
+            "Включите подтверждённые роли и укажите ссылку на канал/профиль. "
+            "Значок появится справа от имени. Для музыканта ссылка необязательна — "
+            "клик откроет раздел «Моя музыка».", "muted", True))
+        current = {b["id"]: b.get("url", "") for b in badges_mod.get_badges(
+            getattr(profile_page, "profile", None))}
+        for bid in badges_mod.BADGE_ORDER:
+            m = badges_mod.meta(bid)
+            row = QHBoxLayout()
+            chk = QCheckBox(m["label"])
+            chk.setChecked(bid in current)
+            chk.setToolTip(m["tooltip"])
+            url_edit = QLineEdit(current.get(bid, ""))
+            url_edit.setPlaceholderText(m.get("url_hint") or "необязательная ссылка")
+            url_edit.setEnabled(chk.isChecked())
+            chk.toggled.connect(url_edit.setEnabled)
+            test = QPushButton("Тест")
+            test.setObjectName("chip")
+            test.clicked.connect(lambda _=False, b=bid, e=url_edit: self._test(b, e.text()))
+            row.addWidget(chk)
+            row.addWidget(url_edit, 1)
+            row.addWidget(test)
+            root.addLayout(row)
+            self.rows[bid] = (chk, url_edit)
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("Отмена")
+        cancel.clicked.connect(self.reject)
+        save = QPushButton("Сохранить")
+        save.setObjectName("primary")
+        save.clicked.connect(self._save)
+        btns.addWidget(cancel)
+        btns.addWidget(save)
+        root.addLayout(btns)
+
+    def _test(self, bid, url):
+        url = (url or "").strip()
+        if url:
+            QDesktopServices.openUrl(QUrl(badges_mod._clean_url(url)))
+        elif bid == badges_mod.BADGE_MUSICIAN:
+            try:
+                self.page.open_music_full()
+            except Exception:
+                pass
+
+    def _save(self):
+        data = []
+        for bid, (chk, edit) in self.rows.items():
+            if chk.isChecked():
+                data.append({"id": bid, "url": edit.text().strip()})
+        clean = badges_mod.save_badges(data)
+        try:
+            self.page.profile = store.load_profile()
+            self.page.render_badges()
+            self.page.update_name_label()
+        except Exception:
+            pass
+        self.accept()
+
+
 class FriendsHubDialog(QDialog):
     """Инвайт-код/QR, добавление друга по коду и входящие заявки (Этап 12)."""
 
@@ -581,6 +688,13 @@ class ProfilePage(BasePage):
         self.header_title.setObjectName("profileName")
         self.header_title.setMinimumWidth(0)
         trow.addWidget(self.header_title, 1)
+        # Тематические бейджи верификации справа от ника.
+        self.badge_host = QWidget()
+        bh = QHBoxLayout(self.badge_host)
+        bh.setContentsMargins(0, 0, 0, 0)
+        bh.setSpacing(4)
+        self.badge_layout = bh
+        trow.addWidget(self.badge_host, 0, Qt.AlignVCenter)
         self.btn_edit_name = QPushButton("✎ Имя")
         self.btn_edit_name.setObjectName("chip")
         self.btn_edit_name.setToolTip("Задать Имя и Фамилию")
@@ -629,7 +743,10 @@ class ProfilePage(BasePage):
         self.btn_avatar.clicked.connect(self.menu_avatar)
         self.btn_frame = QPushButton("Рамка ▾")
         self.btn_frame.clicked.connect(self.menu_frame)
-        for b in (self.btn_cover, self.btn_avatar, self.btn_frame):
+        self.btn_badges = QPushButton("✓ Бейджи")
+        self.btn_badges.setToolTip("Значки YouTube / TikTok / Музыкант")
+        self.btn_badges.clicked.connect(self.open_badges_editor)
+        for b in (self.btn_cover, self.btn_avatar, self.btn_frame, self.btn_badges):
             edits.addWidget(b)
         self.offset_label = label("Сдвиг", "muted")
         edits.addWidget(self.offset_label)
@@ -920,6 +1037,7 @@ class ProfilePage(BasePage):
         self._header_title_full = store.profile_display_name(self.profile)
         self.header_title.setText(self._header_title_full)
         self._elide_header_title()
+        self.render_badges()
         rb_name = getattr(self, "rb_name", None)
         if rb_name is not None:
             rb_name.setText(str(self._header_title_full or "Мой профиль"))
@@ -933,6 +1051,50 @@ class ProfilePage(BasePage):
         avail = max(60, lbl.width() - 4)
         fm = lbl.fontMetrics()
         lbl.setText(fm.elidedText(str(text), Qt.ElideRight, avail))
+
+    def render_badges(self):
+        """Перестраивает ряд тематических бейджей рядом с именем."""
+        lay = getattr(self, "badge_layout", None)
+        if lay is None:
+            return
+        while lay.count():
+            it = lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+        try:
+            badges = badges_mod.get_badges(self.profile)
+        except Exception:
+            badges = []
+        for b in badges:
+            lay.addWidget(BadgeButton(b, on_activate=self._badge_activated))
+        # компактные бейджи в мини-плашке режима чтения
+        mini = getattr(self, "rb_badge_layout", None)
+        if mini is not None:
+            while mini.count():
+                it = mini.takeAt(0)
+                w = it.widget()
+                if w is not None:
+                    w.deleteLater()
+            for b in badges:
+                mini.addWidget(BadgeButton(b, compact=True,
+                                           on_activate=self._badge_activated))
+
+    def _badge_activated(self, badge):
+        bid = str((badge or {}).get("id") or "")
+        url = str((badge or {}).get("url") or "")
+        if url:
+            QDesktopServices.openUrl(QUrl(url))
+            return
+        if bid == badges_mod.BADGE_MUSICIAN:
+            try:
+                self.open_music_full()
+            except Exception:
+                self.open_player_page()
+
+    def open_badges_editor(self):
+        dlg = BadgesDialog(self, self.window() or self)
+        dlg.exec()
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
@@ -1284,6 +1446,11 @@ class ProfilePage(BasePage):
         self.rb_name = QLabel("Мой профиль")
         self.rb_name.setObjectName("readingName")
         rb.addWidget(self.rb_name, 0, Qt.AlignVCenter)
+        self.rb_badge_host = QWidget()
+        self.rb_badge_layout = QHBoxLayout(self.rb_badge_host)
+        self.rb_badge_layout.setContentsMargins(0, 0, 0, 0)
+        self.rb_badge_layout.setSpacing(3)
+        rb.addWidget(self.rb_badge_host, 0, Qt.AlignVCenter)
         self.rb_wall = QLabel("Стена (0)")
         self.rb_wall.setObjectName("readingWall")
         rb.addWidget(self.rb_wall, 0, Qt.AlignVCenter)
