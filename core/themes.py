@@ -37,23 +37,23 @@ DEFAULT_MODE = DARK_MODE
 # Тёплая пергаментно-алебастровая светлая палитра (эталон — desktop/themes.py).
 # Держим канон в core, чтобы Flet/APK использовал те же цвета без desktop/.
 LIGHT_NEUTRAL = {
-    "ink": "#B8C1CE",      # фон окна — спокойный матовый серебристо-серый
-    "panel": "#C7CFD9",    # карточки и панели — приглушённый сланец (-18% яркости)
-    "panel2": "#AFB9C7",   # поля ввода, кнопки, шапки таблиц
-    "bone": "#131720",     # основной текст — глубокий тёмный графит
-    "ash": "#3E4758",      # приглушённый текст — насыщенный сланец
+    "ink": "#C5BFD2",      # фон окна — приглушённое утреннее небо (дымчато-лавандовый рассвет)
+    "panel": "#D5CEE0",    # карточки и панели — мягкий утренний туман (не слепит)
+    "panel2": "#BCB4CA",   # приподнятые поля, кнопки, шапки таблиц
+    "bone": "#191522",     # основной текст — глубокий сумеречный индиго
+    "ash": "#494158",      # приглушённый текст — дымчато-фиолетовый
 }
 
-# Акценты светлой темы для каждой из четырёх цветовых схем.
+# Акценты светлой темы «Утреннее небо / Восход» для каждой из четырёх цветовых схем.
 LIGHT_ACCENTS = {
-    "gothic":    {"gold": "#6E450A", "blood": "#851D2E", "glow": "#94A0B2",
-                  "on_accent": "#F2F5F8"},
-    "cathedral": {"gold": "#1B416B", "blood": "#153559", "glow": "#929FB3",
-                  "on_accent": "#F2F5F8"},
-    "velvet":    {"gold": "#52267A", "blood": "#461D6B", "glow": "#9A92B0",
-                  "on_accent": "#F2F5F8"},
-    "emerald":   {"gold": "#1A5235", "blood": "#13452B", "glow": "#90A3A4",
-                  "on_accent": "#F2F5F8"},
+    "gothic":    {"gold": "#8A4616", "blood": "#962B3C", "glow": "#A59CB6",
+                  "on_accent": "#F7F2F5"},
+    "cathedral": {"gold": "#2C4D7A", "blood": "#7E3A4B", "glow": "#9FA6BC",
+                  "on_accent": "#F4F6FA"},
+    "velvet":    {"gold": "#6E3278", "blood": "#8C2F5B", "glow": "#A99AB8",
+                  "on_accent": "#F8F2F9"},
+    "emerald":   {"gold": "#3B5E47", "blood": "#853B38", "glow": "#9FA8AE",
+                  "on_accent": "#F3F8F5"},
 }
 
 # Текст на насыщенных акцентных кнопках в тёмной теме.
@@ -104,7 +104,7 @@ def active_palette(theme_id=None):
         pal = dict(LIGHT_NEUTRAL)
         pal.update(dict(LIGHT_ACCENTS.get(tid) or LIGHT_ACCENTS["gothic"]))
         pal["name"] = "Светлая"
-        pal["desc"] = "Чистый фарфор, графит и глубокие акценты"
+        pal["desc"] = "Утреннее небо, рассветная дымка и янтарь"
         return pal
     pal = dict(theme(tid))
     pal.setdefault("on_accent", DARK_ON_ACCENT)

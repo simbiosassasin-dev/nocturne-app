@@ -23,8 +23,10 @@ import hashlib
 import hmac
 import json
 import os
+import struct
 import time
 import uuid
+import zlib
 
 from . import badges as badges_mod
 from . import paths, store
@@ -156,39 +158,39 @@ def _display_name():
 
 def create_invite(state=None, name=None, addresses=None, ttl=INVITE_TTL_SEC,
                   now=None):
-    """Создаёт код приглашения и сохраняет запись-возможность в журнал.
-
-    Возвращает (code, deep_link, invite_record).
-    """
+    """Создаёт компактный код приглашения и сохраняет запись-возможность в журнал."""
     own = state is None
     if own:
         state = load_state()
     node_id, _secret = load_or_create_identity(state)
     now = int(time.time()) if now is None else int(now)
-    invite_id = "inv_" + uuid.uuid4().hex[:16]
-    invite_key = os.urandom(32)
-    claims = {
-        "v": PROTOCOL_VERSION,
-        "t": "nocturne.friend_invite",
-        "inv": node_id,
-        "name": str(name or _display_name())[:60],
-        "iat": now,
-        "exp": now + int(ttl),
-        "iid": invite_id,
-        "addr": [str(a) for a in (addresses or []) if str(a).strip()][:6],
-    }
-    tag = _hmac_hex(invite_key, _canonical(claims))
-    payload = {"c": claims, "k": invite_key.hex(), "s": tag}
-    token = _b64e(_canonical(payload))
+    invite_id = "inv_" + uuid.uuid4().hex[:12]
+    invite_key = os.urandom(16)
+    disp_name = str(name or _display_name())[:28]
+    exp_ts = now + int(ttl)
+    clean_addrs = [str(a).replace("http://", "").strip() for a in (addresses or []) if str(a).strip()][:2]
+
+    # Компактная бинарная упаковка: v(1B) + exp(4B) + iid_hex(6B) + key(16B) + len_node + node + len_name + name + addr
+    nid_b = node_id.encode("utf-8")[:64]
+    name_b = disp_name.encode("utf-8")[:64]
+    addr_b = "|".join(clean_addrs).encode("utf-8")[:96]
+    iid_raw = bytes.fromhex(invite_id.replace("inv_", ""))
+    body = (
+        struct.pack("!BI6s16sBBB", PROTOCOL_VERSION, exp_ts, iid_raw, invite_key, len(nid_b), len(name_b), len(addr_b))
+        + nid_b + name_b + addr_b
+    )
+    sig_raw = hmac.new(invite_key, body, hashlib.sha256).digest()[:8]
+    token = "b." + _b64e(body + sig_raw)
     code = CODE_PREFIX + token
     link = DEEPLINK_SCHEME + "?c=" + token
+
     state["invites"][invite_id] = {
         "key_hex": invite_key.hex(),
         "key_hash": hashlib.sha256(invite_key).hexdigest(),
         "node_id": node_id,
-        "name": claims["name"],
+        "name": disp_name,
         "created_ts": now,
-        "expires_ts": claims["exp"],
+        "expires_ts": exp_ts,
         "uses": 0,
         "max_uses": 20,
         "revoked": False,
@@ -215,25 +217,55 @@ def _extract_token(text):
 
 
 def parse_invite(text, now=None):
-    """Расшифровывает и проверяет целостность кода.
-
-    Возвращает dict с claims и key bytes; бросает ValueError с понятным кодом:
-    bad_format / bad_encoding / bad_signature / expired.
-    """
+    """Расшифровывает и проверяет целостность кода (поддерживает компактный b. и старый JSON-форматы)."""
     token = _extract_token(text)
     if not token:
         raise ValueError("bad_format")
+    now = int(time.time()) if now is None else int(now)
+
+    if token.startswith("b."):
+        try:
+            raw = _b64d(token[2:])
+            if len(raw) < 38:
+                raise ValueError("bad_encoding")
+            body, sig_raw = raw[:-8], raw[-8:]
+            ver, exp_ts, iid_raw, key, ln_nid, ln_name, ln_addr = struct.unpack("!BI6s16sBBB", body[:30])
+            pos = 30
+            node_id = body[pos:pos + ln_nid].decode("utf-8")
+            pos += ln_nid
+            disp_name = body[pos:pos + ln_name].decode("utf-8")
+            pos += ln_name
+            addr_str = body[pos:pos + ln_addr].decode("utf-8")
+            addrs = [("http://" + a if not a.startswith("http") else a) for a in addr_str.split("|") if a]
+            invite_id = "inv_" + iid_raw.hex()
+        except Exception:
+            raise ValueError("bad_encoding")
+        expected_sig = hmac.new(key, body, hashlib.sha256).digest()[:8]
+        if not hmac.compare_digest(expected_sig, sig_raw):
+            raise ValueError("bad_signature")
+        if exp_ts < now:
+            raise ValueError("expired")
+        claims = {
+            "v": ver,
+            "inv": node_id,
+            "name": disp_name,
+            "exp": exp_ts,
+            "iid": invite_id,
+            "addr": addrs,
+        }
+        return {"claims": claims, "key": key, "invite_id": invite_id}
+
     try:
-        payload = json.loads(_b64d(token).decode("utf-8"))
+        raw_bytes = zlib.decompress(_b64d(token[2:])) if token.startswith("z.") else _b64d(token)
+        payload = json.loads(raw_bytes.decode("utf-8"))
         claims = payload["c"]
         key = bytes.fromhex(payload["k"])
         sig = str(payload["s"])
     except Exception:
         raise ValueError("bad_encoding")
-    expected = _hmac_hex(key, _canonical(claims))
-    if not hmac.compare_digest(expected, sig):
+    expected = _hmac_hex(key, _canonical(claims))[:len(sig)]
+    if not sig or not hmac.compare_digest(expected, sig):
         raise ValueError("bad_signature")
-    now = int(time.time()) if now is None else int(now)
     if int(claims.get("exp") or 0) < now:
         raise ValueError("expired")
     return {"claims": claims, "key": key, "invite_id": claims.get("iid")}
