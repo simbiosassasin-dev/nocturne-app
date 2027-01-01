@@ -10,7 +10,7 @@ import urllib.request
 from . import paths
 
 REPO = "simbiosassasin-dev/nocturne-app"
-API_RELEASES = "https://" + "api" + chr(46) + "github" + chr(46) + "com/repos/" + REPO + "/releases?per_page=20"
+API_RELEASES = "https://" + "api" + chr(46) + "github" + chr(46) + "com/repos/" + REPO + "/releases?per_page=100"
 
 
 def current_platform_asset():
