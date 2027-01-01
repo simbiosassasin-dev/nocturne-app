@@ -3261,68 +3261,108 @@ class NocturneApp:
     def _toggle_badges_editor(self, e=None):
         self.badges_editor_open = not getattr(self, "badges_editor_open", False)
         if self.badges_editor_open:
-            current = {b["id"]: b.get("url", "") for b in badges_mod.get_badges()}
-            self._badge_draft = {
-                bid: {"on": bid in current, "url": current.get(bid, "")}
-                for bid in badges_mod.BADGE_ORDER}
+            self._verify_platform = getattr(self, "_verify_platform", None) or badges_mod.BADGE_TIKTOK
+            self._verify_code = getattr(self, "_verify_code", None) or badges_mod.new_verify_code()
+            self._verify_url = getattr(self, "_verify_url", "")
+            self._verify_result = ""
         self.request_redraw(force=True)
 
-    def _badge_draft_toggle(self, bid, e):
-        self._badge_draft.setdefault(bid, {"on": False, "url": ""})
-        self._badge_draft[bid]["on"] = bool(e.control.value)
+    def _verify_set_platform(self, bid, e=None):
+        self._verify_platform = bid
+        self.request_redraw(force=True)
 
-    def _badge_draft_url(self, bid, e):
-        self._badge_draft.setdefault(bid, {"on": False, "url": ""})
-        self._badge_draft[bid]["url"] = str(e.control.value or "")
+    def _verify_regen_code(self, e=None):
+        self._verify_code = badges_mod.new_verify_code()
+        self.request_redraw(force=True)
 
-    def _save_badges_editor(self, e=None):
-        draft = getattr(self, "_badge_draft", {}) or {}
-        data = []
-        for bid in badges_mod.BADGE_ORDER:
-            d = draft.get(bid) or {}
-            if d.get("on"):
-                data.append({"id": bid, "url": d.get("url", "")})
+    def _verify_copy_code(self, e=None):
         try:
-            badges_mod.save_badges(data)
+            self.page.run_task(self._copy_text, self._verify_code)
+        except Exception:
+            self.toast("Код: " + str(getattr(self, "_verify_code", "")))
+
+    def _verify_url_change(self, e):
+        self._verify_url = str(getattr(e.control, "value", "") or "")
+
+    def _verify_submit(self, e=None):
+        bid = getattr(self, "_verify_platform", badges_mod.BADGE_TIKTOK)
+        url = (getattr(self, "_verify_url", "") or "").strip()
+        code = getattr(self, "_verify_code", "")
+        self._verify_result = "Проверяю…"
+        self.request_redraw(force=True)
+
+        def work():
+            try:
+                res = badges_mod.submit_verification(bid, url, code)
+            except Exception as exc:
+                res = {"ok": False, "reason": str(exc)[:120]}
+            self._verify_result = ("✓ " + res.get("reason", "Готово")) if res.get("ok") \
+                else ("✗ " + str(res.get("reason") or "Отказ"))
+            if res.get("ok"):
+                try:
+                    self.profile = store.load_profile()
+                except Exception:
+                    pass
+            self.request_redraw(force=True)
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+
+    def _owner_issue_all(self, e=None):
+        try:
+            badges_mod.issue_owner_badges([{"id": x, "url": ""} for x in badges_mod.BADGE_ORDER])
             self.profile = store.load_profile()
-            self.toast("Значки профиля сохранены")
+            self.toast("🔑 Владелец: все значки подписаны")
+        except PermissionError:
+            self.toast("Нужен режим владельца (owner_key / developer_mode)")
         except Exception as exc:
-            self.toast("Не удалось сохранить значки: " + str(exc)[:70])
-        self.badges_editor_open = False
+            self.toast("Ошибка owner-выдачи: " + str(exc)[:80])
         self.request_redraw(force=True)
 
     def _badges_editor_panel(self):
         t = self._colors()
-        draft = getattr(self, "_badge_draft", {}) or {}
-        rows = []
-        for bid in badges_mod.BADGE_ORDER:
-            m = badges_mod.meta(bid)
-            d = draft.get(bid) or {"on": False, "url": ""}
-            rows.append(ft.Container(
+        bid = getattr(self, "_verify_platform", badges_mod.BADGE_TIKTOK)
+        code = getattr(self, "_verify_code", "")
+        url = getattr(self, "_verify_url", "")
+        result = getattr(self, "_verify_result", "")
+        chips = []
+        for x in badges_mod.BADGE_ORDER:
+            m = badges_mod.meta(x)
+            on = x == bid
+            chips.append(self._btn(
+                ("✓ " if on else "") + m["label"],
+                lambda e, xx=x: self._verify_set_platform(xx),
+                tone="gold" if on else "plain", height=30, text_size=10, radius=8))
+        rows = [
+            ft.Row(chips, spacing=6, wrap=True),
+            self._input(value=url, placeholder=badges_mod.meta(bid).get("url_hint")
+                        or "Ссылка на профиль/артиста",
+                        on_change=self._verify_url_change, height=40, text_size=11),
+            ft.Container(
                 content=ft.Column([
-                    ft.Row([
-                        ft.Container(
-                            content=ft.Text(m["glyph"], size=11, color=m.get("fg", "#fff"),
-                                            weight=ft.FontWeight.W_800,
-                                            text_align=ft.TextAlign.CENTER),
-                            width=22, height=22, border_radius=11,
-                            alignment=ft.Alignment(0, 0), bgcolor=m["color"]),
-                        ft.Checkbox(label=m["label"], value=bool(d.get("on")),
-                                    on_change=lambda e, x=bid: self._badge_draft_toggle(x, e)),
-                    ], spacing=8),
-                    self._input(value=d.get("url", ""),
-                                placeholder=m.get("url_hint") or "Ссылка (необязательно)",
-                                on_change=lambda e, x=bid: self._badge_draft_url(x, e),
-                                height=38, text_size=11),
-                ], spacing=5),
+                    ft.Text("Код подтверждения:", size=10, color=t["ash"]),
+                    ft.Text(code, size=11, selectable=True, color=t["gold"],
+                            weight=ft.FontWeight.W_700),
+                ], spacing=2),
                 padding=8, border_radius=10,
-                bgcolor=hexrgba(t["panel2"], 0.5),
-                border=ft.Border.all(1, hexrgba(t["gold"], 0.16)),
-            ))
-        return ft.Column(rows + [
-            self._btn("Сохранить значки", self._save_badges_editor, tone="primary",
-                      height=40, text_size=12),
-        ], spacing=8)
+                bgcolor=hexrgba(t["panel2"], 0.6),
+                border=ft.Border.all(1, hexrgba(t["gold"], 0.22))),
+            ft.Row([
+                self._btn("Копировать код", self._verify_copy_code, tone="plain",
+                          height=30, text_size=10, radius=8),
+                self._btn("Новый код", self._verify_regen_code, tone="plain",
+                          height=30, text_size=10, radius=8),
+            ], spacing=6, wrap=True),
+            self._muted(badges_mod.verification_instructions(bid, code), size=10, max_lines=4),
+            self._btn("Проверить условия и подать заявку", self._verify_submit,
+                      tone="primary", height=40, text_size=12),
+        ]
+        if result:
+            rows.append(ft.Text(result, size=11, color=t["gold"], selectable=True))
+        if badges_mod.can_issue_owner():
+            rows.append(self._btn("🔑 Выдать все (owner)", self._owner_issue_all,
+                                  tone="gold", height=34, text_size=11))
+        return ft.Column(rows, spacing=8)
 
     def _profile_main(self, st, q):
         t = self._colors()

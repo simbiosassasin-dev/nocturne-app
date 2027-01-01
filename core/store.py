@@ -480,10 +480,14 @@ def load_profile():
         clean_badges = []
         for b in raw_badges:
             if isinstance(b, str) and b:
+                # Старый формат без подписи: сохраняем как есть, но проверка
+                # подлинности в core.badges всё равно его отклонит.
                 clean_badges.append({"id": str(b), "url": ""})
             elif isinstance(b, dict) and b.get("id"):
-                clean_badges.append({"id": str(b["id"]),
-                                     "url": str(b.get("url") or "")[:240]})
+                rec = dict(b)  # сохраняем sig/node/iat для HMAC-проверки
+                rec["id"] = str(b["id"])
+                rec["url"] = str(b.get("url") or "")[:240]
+                clean_badges.append(rec)
         out["verified_badges"] = clean_badges
     return out
 

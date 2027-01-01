@@ -371,75 +371,136 @@ class BadgeButton(QPushButton):
 
 
 class BadgesDialog(QDialog):
-    """Привязка и проверка тематических бейджей профиля."""
+    """Заявка на верификацию + owner-выдача подписанных бейджей."""
 
     def __init__(self, profile_page, parent=None):
         super().__init__(parent or profile_page)
         self.page = profile_page
-        self.setWindowTitle("Значки верификации профиля")
-        self.setMinimumWidth(520)
-        self.rows = {}
+        self.setWindowTitle("Верификация тематических значков")
+        self.setMinimumWidth(580)
+        self._code = badges_mod.new_verify_code()
+
         root = QVBoxLayout(self)
-        root.setSpacing(10)
-        root.addWidget(label("ТЕМАТИЧЕСКИЕ ЗНАЧКИ", "gold"))
-        root.addWidget(label(
-            "Включите подтверждённые роли и укажите ссылку на канал/профиль. "
-            "Значок появится справа от имени. Для музыканта ссылка необязательна — "
-            "клик откроет раздел «Моя музыка».", "muted", True))
-        current = {b["id"]: b.get("url", "") for b in badges_mod.get_badges(
-            getattr(profile_page, "profile", None))}
+        root.setSpacing(9)
+
+        root.addWidget(label("ПОДТВЕРЖДЁННЫЕ ЗНАЧКИ", "gold"))
+        self.current_lbl = label("", "muted", True)
+        root.addWidget(self.current_lbl)
+
+        # --- Режим владельца/разработчика ---
+        if badges_mod.can_issue_owner():
+            owner_box = QFrame()
+            ol = QHBoxLayout(owner_box)
+            ol.setContentsMargins(8, 6, 8, 6)
+            ol.addWidget(label("🔑 Режим владельца:", "gold"))
+            for bid in badges_mod.BADGE_ORDER:
+                b = QPushButton(badges_mod.meta(bid)["label"])
+                b.setObjectName("chip")
+                b.clicked.connect(lambda _=False, x=bid: self._owner_issue([x]))
+                ol.addWidget(b)
+            allb = QPushButton("Выдать все")
+            allb.setObjectName("primary")
+            allb.clicked.connect(lambda _=False: self._owner_issue(list(badges_mod.BADGE_ORDER)))
+            ol.addWidget(allb)
+            ol.addStretch(1)
+            owner_box.setStyleSheet("QFrame{border:1px solid rgba(201,162,75,.45);border-radius:10px;}")
+            root.addWidget(owner_box)
+
+        root.addWidget(label("ЗАЯВКА НА ВЕРИФИКАЦИЮ", "gold"))
+        self.platform = QComboBox()
         for bid in badges_mod.BADGE_ORDER:
-            m = badges_mod.meta(bid)
-            row = QHBoxLayout()
-            chk = QCheckBox(m["label"])
-            chk.setChecked(bid in current)
-            chk.setToolTip(m["tooltip"])
-            url_edit = QLineEdit(current.get(bid, ""))
-            url_edit.setPlaceholderText(m.get("url_hint") or "необязательная ссылка")
-            url_edit.setEnabled(chk.isChecked())
-            chk.toggled.connect(url_edit.setEnabled)
-            test = QPushButton("Тест")
-            test.setObjectName("chip")
-            test.clicked.connect(lambda _=False, b=bid, e=url_edit: self._test(b, e.text()))
-            row.addWidget(chk)
-            row.addWidget(url_edit, 1)
-            row.addWidget(test)
-            root.addLayout(row)
-            self.rows[bid] = (chk, url_edit)
+            self.platform.addItem(badges_mod.meta(bid)["label"], bid)
+        self.platform.currentIndexChanged.connect(self._refresh_hint)
+        root.addWidget(self.platform)
+
+        self.url_edit = QLineEdit()
+        self.url_edit.setPlaceholderText("Ссылка на канал / профиль / карточку артиста")
+        root.addWidget(self.url_edit)
+
+        code_row = QHBoxLayout()
+        self.code_lbl = QLineEdit(self._code)
+        self.code_lbl.setReadOnly(True)
+        code_row.addWidget(self.code_lbl, 1)
+        copy_btn = QPushButton("Копировать код")
+        copy_btn.setObjectName("chip")
+        copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(self._code))
+        code_row.addWidget(copy_btn)
+        regen = QPushButton("Новый код")
+        regen.setObjectName("chip")
+        regen.clicked.connect(self._regen_code)
+        code_row.addWidget(regen)
+        root.addLayout(code_row)
+
+        self.hint_lbl = label("", "muted", True)
+        root.addWidget(self.hint_lbl)
+
+        verify_btn = QPushButton("Проверить условия и подать заявку")
+        verify_btn.setObjectName("primary")
+        verify_btn.clicked.connect(self._verify)
+        root.addWidget(verify_btn)
+
+        self.result_lbl = label("", "muted", True)
+        root.addWidget(self.result_lbl)
+
         btns = QHBoxLayout()
         btns.addStretch(1)
-        cancel = QPushButton("Отмена")
-        cancel.clicked.connect(self.reject)
-        save = QPushButton("Сохранить")
-        save.setObjectName("primary")
-        save.clicked.connect(self._save)
-        btns.addWidget(cancel)
-        btns.addWidget(save)
+        close = QPushButton("Закрыть")
+        close.clicked.connect(self.accept)
+        btns.addWidget(close)
         root.addLayout(btns)
 
-    def _test(self, bid, url):
-        url = (url or "").strip()
-        if url:
-            QDesktopServices.openUrl(QUrl(badges_mod._clean_url(url)))
-        elif bid == badges_mod.BADGE_MUSICIAN:
+        self._refresh_current()
+        self._refresh_hint()
+
+    def _refresh_current(self):
+        try:
+            bs = badges_mod.get_badges(self.page.profile)
+        except Exception:
+            bs = []
+        if bs:
+            self.current_lbl.setText(" · ".join(
+                f"{badges_mod.meta(b['id'])['glyph']} {badges_mod.meta(b['id'])['label']}"
+                for b in bs))
+        else:
+            self.current_lbl.setText("Подтверждённых значков пока нет")
+
+    def _refresh_hint(self):
+        bid = self.platform.currentData()
+        self.hint_lbl.setText(badges_mod.verification_instructions(bid, self._code))
+
+    def _regen_code(self):
+        self._code = badges_mod.new_verify_code()
+        self.code_lbl.setText(self._code)
+        self._refresh_hint()
+
+    def _verify(self):
+        bid = self.platform.currentData()
+        url = self.url_edit.text().strip()
+        self.result_lbl.setText("Проверяю страницу…")
+        QApplication.processEvents()
+        res = badges_mod.submit_verification(bid, url, self._code)
+        if res.get("ok"):
+            self.result_lbl.setText("✓ Значок подтверждён и подписан")
             try:
-                self.page.open_music_full()
+                self.page.profile = store.load_profile()
+                self.page.render_badges()
             except Exception:
                 pass
+            self._refresh_current()
+        else:
+            self.result_lbl.setText("✗ " + str(res.get("reason") or "Отказ"))
 
-    def _save(self):
-        data = []
-        for bid, (chk, edit) in self.rows.items():
-            if chk.isChecked():
-                data.append({"id": bid, "url": edit.text().strip()})
-        clean = badges_mod.save_badges(data)
+    def _owner_issue(self, ids):
         try:
+            badges_mod.issue_owner_badges([{"id": x, "url": ""} for x in ids])
             self.page.profile = store.load_profile()
             self.page.render_badges()
-            self.page.update_name_label()
-        except Exception:
-            pass
-        self.accept()
+            self._refresh_current()
+            self.result_lbl.setText("🔑 Владелец: значок выдан и подписан")
+        except PermissionError:
+            self.result_lbl.setText("✗ Нужен режим владельца (owner_key / developer_mode)")
+        except Exception as exc:
+            self.result_lbl.setText("✗ " + str(exc)[:120])
 
 
 class FriendsHubDialog(QDialog):

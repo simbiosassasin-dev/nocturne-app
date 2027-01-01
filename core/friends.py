@@ -374,7 +374,8 @@ def ingest_request(state, envelope, now=None):
         "addr": envelope.get("addr") or [],
         "avatar": envelope.get("avatar"),
         "frame": envelope.get("frame") or "none",
-        "badges": envelope.get("badges") or [],
+        # Неподписанные/чужие бейджи отбрасываются и не отображаются.
+        "badges": badges_mod.filter_valid_badges(envelope.get("badges"), frm),
         "state": "pending",
         "ts": int(envelope.get("ts") or now),
         "updated_ts": now,
@@ -493,7 +494,7 @@ def apply_presence(state, records, now=None):
                 "name": str(rec.get("name") or "")[:60],
                 "avatar": rec.get("avatar"),
                 "frame": rec.get("frame") or "none",
-                "badges": rec.get("badges") or [],
+                "badges": badges_mod.filter_valid_badges(rec.get("badges"), node),
                 "ts": ts or now,
             }
             changed += 1
