@@ -181,7 +181,7 @@ def note_ended():
     if now - _END_GUARD < 1.5:
         return False
     _END_GUARD = now
-    next_track()
+    advance_after_end()
     return True
 
 
@@ -196,6 +196,48 @@ def load_queue():
 
 def save_queue(q):
     store.save_json(paths.QUEUE, q)
+
+
+# --- Режим повтора: off → all → one (Этап 12, Задача 2) ---
+
+REPEAT_OFF = "off"
+REPEAT_ALL = "all"
+REPEAT_ONE = "one"
+REPEAT_MODES = (REPEAT_OFF, REPEAT_ALL, REPEAT_ONE)
+REPEAT_KEY = "repeat_mode"
+# Порядок цикла кнопки: выкл → весь список → один трек → выкл.
+_REPEAT_CYCLE = (REPEAT_OFF, REPEAT_ALL, REPEAT_ONE)
+
+
+def get_repeat():
+    """Текущий режим повтора (off/all/one), с валидацией и значением off."""
+    try:
+        mode = str(store.load_prefs().get(REPEAT_KEY) or REPEAT_OFF)
+    except Exception:
+        mode = REPEAT_OFF
+    return mode if mode in REPEAT_MODES else REPEAT_OFF
+
+
+def set_repeat(mode):
+    """Сохраняет режим повтора; неизвестное значение сбрасывает в off."""
+    mode = str(mode or REPEAT_OFF)
+    if mode not in REPEAT_MODES:
+        mode = REPEAT_OFF
+    try:
+        store.save_prefs({REPEAT_KEY: mode})
+    except Exception:
+        pass
+    return mode
+
+
+def cycle_repeat():
+    """Переключает off → all → one → off и сохраняет выбор."""
+    cur = get_repeat()
+    try:
+        nxt = _REPEAT_CYCLE[(_REPEAT_CYCLE.index(cur) + 1) % len(_REPEAT_CYCLE)]
+    except ValueError:
+        nxt = REPEAT_OFF
+    return set_repeat(nxt)
 
 
 def write_status(d):
@@ -570,6 +612,8 @@ def playindex(n):
 
 
 def next_track():
+    """Ручное переключение на следующий трек. При repeat=all на конце очереди
+    происходит переход к первому треку (круговой список)."""
     q = load_queue()
     items = q.get("items") or []
     i = int(q.get("index", -1))
@@ -577,6 +621,8 @@ def next_track():
         return
     if i < len(items) - 1:
         playindex(i + 1)
+    elif get_repeat() == REPEAT_ALL:
+        playindex(0)
     else:
         st = read_status()
         st["state"] = "stopped"
@@ -589,6 +635,52 @@ def prev_track():
     if not q.get("items"):
         return
     playindex(max(0, int(q.get("index", -1)) - 1))
+
+
+def replay_current():
+    """Начать текущий трек заново с позиции 0 (используется repeat_one)."""
+    q = load_queue()
+    items = q.get("items") or []
+    i = int(q.get("index", -1))
+    if items and 0 <= i < len(items):
+        return playindex(i)
+    try:
+        seek_abs(0)
+    except Exception:
+        pass
+    return False
+
+
+def advance_after_end():
+    """Единое правило авто-перехода по естественному окончании трека.
+
+    Возвращает выполненное действие:
+    ``one`` — повтор текущего, ``next`` — следующий, ``wrap`` — с начала очереди
+    (repeat=all), ``stop`` — конец очереди при repeat=off, ``none`` — нет очереди.
+    """
+    mode = get_repeat()
+    q = load_queue()
+    items = q.get("items") or []
+    i = int(q.get("index", -1))
+    if not items:
+        return "none"
+    if mode == REPEAT_ONE:
+        replay_current()
+        return "one"
+    if i < len(items) - 1:
+        playindex(i + 1)
+        return "next"
+    if mode == REPEAT_ALL:
+        playindex(0)
+        return "wrap"
+    st = read_status()
+    st["state"] = "stopped"
+    write_status(st)
+    try:
+        stop_player()
+    except Exception:
+        pass
+    return "stop"
 
 
 def toggle():
@@ -667,6 +759,7 @@ def status():
     q = load_queue()
     st["queueLen"] = len(q.get("items") or [])
     st["queueIndex"] = q.get("index", -1)
+    st["repeat"] = get_repeat()
     if running:
         polled = _BACKEND.poll() or {}
         if isinstance(polled.get("pos"), (int, float)):

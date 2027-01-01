@@ -222,14 +222,20 @@ class MainWindow(QMainWindow):
         self.btn_play.setFixedWidth(40)
         self.btn_next = QPushButton("⏭")
         self.btn_next.setObjectName("playerIcon")
-        for b in (self.btn_prev, self.btn_next):
+        self.btn_repeat = QPushButton("🔁")
+        self.btn_repeat.setObjectName("playerIcon")
+        self.btn_repeat.setToolTip("Повтор: выкл")
+        self.btn_repeat.setCursor(Qt.PointingHandCursor)
+        for b in (self.btn_prev, self.btn_next, self.btn_repeat):
             b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_prev.clicked.connect(self.play_prev)
         self.btn_next.clicked.connect(self.play_next)
+        self.btn_repeat.clicked.connect(self.cycle_repeat_play)
         self.btn_play.clicked.connect(self.toggle_play)
         pl.addWidget(self.btn_prev)
         pl.addWidget(self.btn_play)
         pl.addWidget(self.btn_next)
+        pl.addWidget(self.btn_repeat)
 
         self.time_lbl = v.label("0:00 / 0:00", "muted")
         self.time_lbl.setFixedWidth(80)
@@ -643,6 +649,39 @@ class MainWindow(QMainWindow):
         self._play_started = time.time()
         player.prev_track()
 
+    def cycle_repeat_play(self):
+        """Кнопка повтора: off → all → one → off."""
+        mode = player.cycle_repeat()
+        self._refresh_repeat_button(mode)
+        labels = {
+            player.REPEAT_OFF: "Повтор выключен",
+            player.REPEAT_ALL: "Повтор всего списка",
+            player.REPEAT_ONE: "Повтор одного трека",
+        }
+        try:
+            self.signals.notify.emit(labels.get(mode, "Повтор"))
+        except Exception:
+            pass
+
+    def _refresh_repeat_button(self, mode=None):
+        btn = getattr(self, "btn_repeat", None)
+        if btn is None:
+            return
+        mode = mode or player.get_repeat()
+        gold = themes.active_palette().get("gold", "#D4B06A")
+        if mode == player.REPEAT_ONE:
+            btn.setText("🔂")
+            btn.setToolTip("Повтор одного трека (1): вкл")
+            btn.setStyleSheet(f"color: {gold};")
+        elif mode == player.REPEAT_ALL:
+            btn.setText("🔁")
+            btn.setToolTip("Повтор всего списка: вкл")
+            btn.setStyleSheet(f"color: {gold};")
+        else:
+            btn.setText("🔁")
+            btn.setToolTip("Повтор: выкл")
+            btn.setStyleSheet("")
+
     def stop_playback(self):
         self._manual_stop = True
         player.stop()
@@ -687,14 +726,25 @@ class MainWindow(QMainWindow):
             q = player.load_queue()
             items = q.get("items") or []
             idx = int(q.get("index", -1))
-            if 0 <= idx < len(items) - 1:
-                self._auto_next_guard = now
-                self._play_started = now
+            repeat_mode = player.get_repeat()
+            self._auto_next_guard = now
+            self._play_started = now
+            if repeat_mode == player.REPEAT_ONE and items and 0 <= idx < len(items):
+                # Повтор текущего трека: перезапускаем его с начала.
+                player.playindex(idx)
+                st = player.status()
+                running = player.is_running()
+            elif 0 <= idx < len(items) - 1:
                 player.playindex(idx + 1)
                 st = player.status()
                 running = player.is_running()
+            elif repeat_mode == player.REPEAT_ALL and items:
+                # Круговой повтор списка: с последнего трека — на первый.
+                player.playindex(0)
+                st = player.status()
+                running = player.is_running()
             elif items:
-                # Конец очереди: фиксируем остановленное состояние.
+                # Конец очереди при repeat=off: фиксируем остановленное состояние.
                 self._manual_stop = True
         title_text = st.get("title") or "Ничего не играет"
         artist_text = (st.get("artist") or "Nocturne") + ("  ·  пауза" if st.get("state") == "paused" else "")
@@ -703,6 +753,10 @@ class MainWindow(QMainWindow):
             width = max(60, lbl.width())
             lbl.setText(fm.elidedText(text, Qt.ElideRight, width))
         self.btn_play.setText("❚❚" if st.get("state") == "playing" else "▶")
+        repeat_mode = st.get("repeat") or player.get_repeat()
+        if repeat_mode != getattr(self, "_repeat_ui_mode", None):
+            self._repeat_ui_mode = repeat_mode
+            self._refresh_repeat_button(repeat_mode)
         dur = max(0, int(st.get("dur") or 0))
         pos = max(0, int(st.get("pos") or 0))
         self.time_lbl.setText(f"{v.fmt_time(pos)} / {v.fmt_time(dur)}")

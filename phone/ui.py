@@ -580,6 +580,7 @@ class NocturneApp:
             self._on_toggle, tone="primary", size=40, icon_size=18, radius=12)
         nxt = self._icon_btn(ft.Icons.SKIP_NEXT, self._on_next,
                              size=40, icon_size=18, radius=12)
+        repeat = self._repeat_icon_btn(st, size=36, icon_size=17)
         row = ft.Row([
             cover,
             ft.Column([
@@ -588,8 +589,8 @@ class NocturneApp:
                         overflow=ft.TextOverflow.ELLIPSIS, expand=True),
                 self._muted(sub, size=10, max_lines=1),
             ], spacing=1, expand=True),
-            play, nxt,
-        ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+            repeat, play, nxt,
+        ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
         return ft.Container(
             content=row,
             padding=ft.Padding(12, 8, 12, 8),
@@ -956,7 +957,8 @@ class NocturneApp:
             kwargs["width"] = width
         return ft.Container(**kwargs)
 
-    def _icon_btn(self, icon, on_click, tone="plain", size=48, icon_size=22, radius=14):
+    def _icon_btn(self, icon, on_click, tone="plain", size=48, icon_size=22,
+                  radius=14, tooltip=None):
         t = self._colors()
         if tone == "primary":
             bg, border, fg = hexrgba(t["blood"], 0.55), hexrgba(t["gold"], 0.50), t["gold"]
@@ -974,7 +976,21 @@ class NocturneApp:
             bgcolor=bg,
             border=ft.Border.all(1, border),
             on_click=on_click,
+            tooltip=tooltip,
         )
+
+    def _repeat_icon_btn(self, st, size=48, icon_size=22):
+        """Кнопка цикла повтора off → all → one с различимым значком и подсказкой."""
+        mode = str((st or {}).get("repeat") or player.get_repeat())
+        if mode == player.REPEAT_ONE:
+            icon, tone, tip = ft.Icons.REPEAT_ONE, "gold", "Повтор одного трека (1): вкл"
+        elif mode == player.REPEAT_ALL:
+            icon, tone, tip = ft.Icons.REPEAT, "gold", "Повтор всего списка: вкл"
+        else:
+            icon, tone, tip = ft.Icons.REPEAT, "plain", "Повтор: выкл (off → все → один)"
+        return self._icon_btn(icon, self._on_cycle_repeat, tone=tone,
+                              size=size, icon_size=icon_size, radius=max(10, size // 3),
+                              tooltip=tip)
 
     def _input(self, value="", placeholder="", on_change=None, on_submit=None,
                height=44, expand=False, keyboard_type=None, max_length=None,
@@ -1305,8 +1321,9 @@ class NocturneApp:
             self._icon_btn(ft.Icons.PAUSE if playing else ft.Icons.PLAY_ARROW,
                            self._on_toggle, tone="primary", size=58, icon_size=28, radius=18),
             self._icon_btn(ft.Icons.SKIP_NEXT, self._on_next, size=48, icon_size=22),
+            self._repeat_icon_btn(st, size=48, icon_size=22),
             self._icon_btn(ft.Icons.STOP, self._on_stop, tone="danger", size=48, icon_size=21),
-        ], spacing=10, alignment=ft.MainAxisAlignment.CENTER,
+        ], spacing=8, alignment=ft.MainAxisAlignment.CENTER,
             vertical_alignment=ft.CrossAxisAlignment.CENTER))
 
         hero_children.append(ft.Row([
@@ -4183,6 +4200,20 @@ class NocturneApp:
             player.next_track()
         except Exception:
             pass
+        self.redraw()
+
+    def _on_cycle_repeat(self, e=None):
+        """Кнопка повтора: off → all → one → off."""
+        try:
+            mode = player.cycle_repeat()
+            tip = {
+                player.REPEAT_OFF: "Повтор выключен",
+                player.REPEAT_ALL: "Повтор всего списка",
+                player.REPEAT_ONE: "Повтор одного трека",
+            }.get(mode, "Повтор")
+            self.toast(tip)
+        except Exception as exc:
+            self.toast("Не удалось переключить повтор: " + str(exc)[:60])
         self.redraw()
 
     def _on_stop(self, e):
