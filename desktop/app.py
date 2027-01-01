@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QSlider, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from core import (friends as friends_mod, assets_registry, feed, hub, paths, player, seasons, store,
+from core import (updater, friends as friends_mod, assets_registry, feed, hub, paths, player, seasons, store,
                   sync as sync_mod)
 from desktop import anim, chat_ui, feed_ui, group_ui, hub_ui, profile_ui
 from desktop import season_ui
@@ -457,6 +457,7 @@ class MainWindow(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(400)
+        QTimer.singleShot(3500, self._bg_check_updates)
 
         s = QSettings("Nocturne", "Nocturne")
         if s.value("geometry"):
@@ -1097,6 +1098,85 @@ class MainWindow(QMainWindow):
         except Exception:
             # Если анимация недоступна — закрываемся сразу, без зависания.
             self._finish_close()
+
+
+    # --- Автопроверка обновлений с выбором из 3 кнопок ---
+
+    def _bg_check_updates(self):
+        prefs = store.load_prefs()
+        if not prefs.get("auto_update_notify", True):
+            return
+        import threading
+
+        def _work():
+            try:
+                latest = updater.check_new_release(timeout=8)
+            except Exception:
+                latest = None
+            if not latest:
+                return
+            uid = updater.release_uid(latest)
+            if not uid or uid == str(store.load_prefs().get("last_notified_release") or ""):
+                return
+            QTimer.singleShot(0, lambda rel=latest, rid=uid: self._prompt_update_dialog(rel, rid))
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _prompt_update_dialog(self, rel, uid):
+        from PySide6.QtWidgets import QMessageBox
+        store.save_prefs({"last_notified_release": uid})
+        name = str(rel.get("name") or rel.get("tag") or "Новая версия")
+        sha_txt = f" ({rel['sha'][:7]})" if rel.get("sha") else ""
+        date_txt = f" от {rel['published_at']}" if rel.get("published_at") else ""
+
+        box = QMessageBox(self)
+        box.setWindowTitle("Обновление Nocturne")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(f"Доступна новая сборка: {name}{sha_txt}{date_txt}")
+        box.setInformativeText("Хотите скачать и установить обновление сейчас?")
+
+        btn_now = box.addButton("⬇ Обновить сейчас", QMessageBox.ButtonRole.AcceptRole)
+        btn_later = box.addButton("Позже", QMessageBox.ButtonRole.RejectRole)
+        btn_never = box.addButton("🔕 Никогда не уведомлять", QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(btn_now)
+        box.exec()
+
+        clicked = box.clickedButton()
+        if clicked == btn_never:
+            store.save_prefs({"auto_update_notify": False})
+            self.toast("Уведомления об обновлениях отключены (можно включить в Настройках)")
+            return
+        if clicked != btn_now:
+            return
+
+        # Запускаем скачивание и установку
+        import threading
+        self.toast(f"⬇ Скачиваем обновление {rel.get('asset_name')}…")
+
+        def _prog(done, total):
+            pct = f"{int(done * 100 / total)}%" if total > 0 else f"{done // (1024 * 1024)} МБ"
+            QTimer.singleShot(0, lambda p=pct: self.toast(f"⬇ Загрузка обновления: {p}"))
+
+        def _dl():
+            try:
+                path = updater.download_release_asset(rel, on_progress=_prog)
+                launched = updater.launch_installer(path)
+            except Exception as exc:
+                path, launched = exc, False
+
+            def _finish():
+                if isinstance(path, Exception):
+                    self.toast(f"Ошибка загрузки обновления: {path}")
+                    return
+                if launched:
+                    self.toast("Установщик запущен — перезапускаем Nocturne…")
+                    QTimer.singleShot(1200, lambda: QApplication.instance().quit())
+                else:
+                    self.toast(f"Обновление скачано: {path}")
+
+            QTimer.singleShot(0, _finish)
+
+        threading.Thread(target=_dl, daemon=True).start()
 
 
 def main():

@@ -1122,6 +1122,11 @@ class SettingsPage(BasePage):
         upd_row.addWidget(self.btn_upd_check)
         upd_row.addWidget(self.btn_upd_install)
         upd_lay.addLayout(upd_row)
+        from PySide6.QtWidgets import QCheckBox
+        self.chk_auto_upd = QCheckBox("Уведомлять при запуске, если вышла новая сборка")
+        self.chk_auto_upd.setChecked(bool(store.load_prefs().get("auto_update_notify", True)))
+        self.chk_auto_upd.toggled.connect(lambda val: store.save_prefs({"auto_update_notify": bool(val)}))
+        upd_lay.addWidget(self.chk_auto_upd)
         self.layout_.addWidget(upd_box)
 
         self.layout_.addWidget(label("СИНХРОНИЗАЦИЯ УСТРОЙСТВ", "gold"))

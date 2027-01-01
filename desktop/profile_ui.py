@@ -63,7 +63,7 @@ class Cover(QWidget):
 
     def set_spec(self, spec):
         self.spec = dict(spec or {"kind": "gradient", "value": "blood"})
-        if self.spec.get("kind") == "image":
+        if self.spec.get("kind") in ("image", "video"):
             path = str(self.spec.get("path") or "")
             if path != self._img_path:
                 self._img_path = path
@@ -82,7 +82,7 @@ class Cover(QWidget):
         path.addRoundedRect(r, 14, 14)
         p.setClipPath(path)
         w, h = self.width(), self.height()
-        if self.spec.get("kind") == "image" and self._img_pm is not None:
+        if self.spec.get("kind") in ("image", "video") and self._img_pm is not None:
             pm = self._img_pm
             sc = max(w / pm.width(), h / pm.height())
             pw, ph = int(pm.width() * sc), int(pm.height() * sc)
@@ -1373,7 +1373,7 @@ class ProfilePage(BasePage):
 
     def save_offset(self, value):
         spec = dict(self.profile.get("cover") or {})
-        if spec.get("kind") == "image" and int(spec.get("offset") or 0) != value:
+        if spec.get("kind") in ("image", "video") and int(spec.get("offset") or 0) != value:
             spec["offset"] = int(value)
             self.profile["cover"] = spec
             store.save_profile(self.profile)
@@ -1390,6 +1390,8 @@ class ProfilePage(BasePage):
         m.addSeparator()
         img = m.addAction("Своя картинка…")
         img.triggered.connect(self.cover_image)
+        vid = m.addAction("🎬 Видео на обложку…")
+        vid.triggered.connect(self.cover_video)
         m.exec(self.btn_cover.mapToGlobal(self.btn_cover.rect().bottomLeft()))
 
     def cover_image(self):
@@ -1399,11 +1401,29 @@ class ProfilePage(BasePage):
         if path:
             self.set_cover({"kind": "image", "path": path, "offset": 0})
 
+    def cover_video(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Видео для обложки", os.path.expanduser("~"),
+            "Видео и GIF (*.mp4 *.webm *.mkv *.mov *.avi *.gif)")
+        if path:
+            try:
+                import shutil
+                media_dir = os.path.join(paths.home_dir(), "profile_media")
+                os.makedirs(media_dir, exist_ok=True)
+                ext = os.path.splitext(path)[1].lower() or ".mp4"
+                dest = os.path.join(media_dir, f"cover_video{ext}")
+                if os.path.abspath(path) != os.path.abspath(dest):
+                    shutil.copy2(path, dest)
+                path = dest
+            except Exception:
+                pass
+            self.set_cover({"kind": "video", "path": path, "offset": 0})
+
     def set_cover(self, spec):
         self.profile["cover"] = spec
         store.save_profile(self.profile)
         self.cover.set_spec(spec)
-        is_img = spec.get("kind") == "image"
+        is_img = spec.get("kind") in ("image", "video")
         self.set_offset_visible(is_img)
         if is_img:
             self.offset.blockSignals(True)

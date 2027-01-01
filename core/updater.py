@@ -10,7 +10,7 @@ import urllib.request
 from . import paths
 
 REPO = "simbiosassasin-dev/nocturne-app"
-API_RELEASES = f"https://github.com{REPO}/releases?per_page=20"
+API_RELEASES = "https://github.com" + REPO + "/releases?per_page=20"
 
 
 def current_platform_asset():
@@ -121,3 +121,27 @@ def launch_installer(file_path):
             subprocess.Popen(["xdg-open", p], start_new_session=True)
             return True
     return False
+
+
+def release_uid(rel):
+    """Уникальный идентификатор сборки (sha или tag+дата)."""
+    if not isinstance(rel, dict):
+        return ""
+    sha = str(rel.get("sha") or "").strip()
+    if sha:
+        return sha[:12]
+    return f"{rel.get('tag', '')}_{rel.get('published_at', '')}_{rel.get('size', 0)}"
+
+
+def check_new_release(timeout=8):
+    """Возвращает dict новейшего релиза, если он новее текущей сборки, иначе None."""
+    rels = fetch_releases(timeout=timeout)
+    if not rels:
+        return None
+    latest = rels[0]
+    cur = installed_build_info()
+    cur_sha = str(cur.get("sha") or "").strip()
+    lat_sha = str(latest.get("sha") or "").strip()
+    if cur_sha and lat_sha and lat_sha.startswith(cur_sha[:7]):
+        return None
+    return latest
