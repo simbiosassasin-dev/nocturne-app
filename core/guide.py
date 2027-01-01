@@ -38,7 +38,7 @@ OFFLINE_TEMPLATES = {
     ],
 }
 
-UA = "NocturneApp/2.15 (Linux; Python)"
+UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 
 def _http_get_json(url, timeout=4.5):
@@ -69,64 +69,101 @@ def _clean_query(text):
     return q or str(text or "").strip(" ?!.")
 
 
-def _search_wikipedia(query, timeout=4.5):
-    """Ищет статью в русской (а при неудаче — английской) Википедии."""
-    q = _clean_query(query)
-    if len(q) < 2:
-        return ""
-    for lang in ("ru", "en"):
-        try:
-            qs = urllib.parse.urlencode({
-                "action": "query",
-                "list": "search",
-                "srsearch": q,
-                "srlimit": 1,
-                "format": "json",
-            })
-            url = f"https://{lang}.wikipedia.org/w/api.php?{qs}"
-            data = _http_get_json(url, timeout=timeout)
-            hits = data.get("query", {}).get("search") or []
-            if not hits:
-                continue
-            title = hits[0].get("title") or ""
-            if not title:
-                continue
-            qs2 = urllib.parse.urlencode({
-                "action": "query",
-                "prop": "extracts",
-                "exintro": 1,
-                "explaintext": 1,
-                "exsentences": 3,
-                "titles": title,
-                "format": "json",
-            })
-            url2 = f"https://{lang}.wikipedia.org/w/api.php?{qs2}"
-            data2 = _http_get_json(url2, timeout=timeout)
-            pages = data2.get("query", {}).get("pages") or {}
-            for pdata in pages.values():
-                extract = str(pdata.get("extract") or "").strip()
-                if extract:
-                    return f"{title}: {extract[:550]}"
-        except Exception:
-            continue
-    return ""
+def _strip_tags(html_text):
+    t = re.sub(r"<[^>]+>", " ", str(html_text or ""))
+    t = (
+        t.replace("&quot;", '"')
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+    )
+    return re.sub(r"\s+", " ", t).strip()
 
 
-def _search_ddg(query, timeout=4.0):
-    """Запрашивает краткую справку из DuckDuckGo Instant Answer API."""
+def _search_mediawiki(domain, query, timeout=4.0):
+    """Ищет статью через MediaWiki API (RuWiki / Wikipedia)."""
     q = _clean_query(query)
     if len(q) < 2:
         return ""
     try:
-        qs = urllib.parse.urlencode({"q": q, "format": "json", "no_html": 1, "skip_disambig": 1})
-        url = f"https://duckduckgo.com?{qs}"
+        qs = urllib.parse.urlencode({
+            "action": "query",
+            "list": "search",
+            "srsearch": q,
+            "srlimit": 1,
+            "format": "json",
+        })
+        url = f"https://{domain}/w/api.php?{qs}"
         data = _http_get_json(url, timeout=timeout)
-        ans = str(data.get("AbstractText") or data.get("Answer") or "").strip()
-        if ans:
-            return ans[:550]
+        hits = data.get("query", {}).get("search") or []
+        if not hits:
+            return ""
+        title = hits[0].get("title") or ""
+        if not title:
+            return ""
+        qs2 = urllib.parse.urlencode({
+            "action": "query",
+            "prop": "extracts",
+            "exintro": 1,
+            "explaintext": 1,
+            "exsentences": 3,
+            "titles": title,
+            "format": "json",
+        })
+        url2 = f"https://{domain}/w/api.php?{qs2}"
+        data2 = _http_get_json(url2, timeout=timeout)
+        pages = data2.get("query", {}).get("pages") or {}
+        for pdata in pages.values():
+            extract = str(pdata.get("extract") or "").strip()
+            if extract:
+                return f"{title}: {extract[:550]}"
     except Exception:
         pass
     return ""
+
+
+def _search_ddg_lite(query, timeout=4.5):
+    """Парсит реальные сниппеты из DuckDuckGo Lite по любому запросу из сети."""
+    q = _clean_query(query)
+    if len(q) < 2:
+        return ""
+    try:
+        body = urllib.parse.urlencode({"q": q, "kl": "ru-ru"}).encode("utf-8")
+        req = urllib.request.Request(
+            "https://duckduckgo.com",
+            data=body,
+            method="POST",
+            headers={
+                "User-Agent": UA,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept-Language": "ru-RU,ru;q=0.9",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            html = resp.read().decode("utf-8", "ignore")
+        snippets = re.findall(r'class=["\']result-snippet["\'][^>]*>(.*?)</td>', html, flags=re.S | re.I)
+        cleaned = []
+        for sn in snippets[:2]:
+            st = _strip_tags(sn)
+            if len(st) > 25:
+                cleaned.append(st)
+        if cleaned:
+            return " ".join(cleaned)[:550]
+    except Exception:
+        pass
+    return ""
+
+
+def _search_facts(query):
+    """Многоступенчатый поиск фактов: RuWiki -> DuckDuckGo Lite -> Wikipedia."""
+    return (
+        _search_mediawiki("ru.ruwiki.ru", query)
+        or _search_ddg_lite(query)
+        or _search_mediawiki("ru.wikipedia.org", query)
+        or _search_mediawiki("en.wikipedia.org", query)
+    )
 
 
 def _online_conversational_reply(user_text, history=None):
@@ -157,7 +194,7 @@ def _online_conversational_reply(user_text, history=None):
     if any(w in low for w in ("nocturne", "ноктурн", "добавить друга", "nocturne id")):
         return random.choice(OFFLINE_TEMPLATES["nocturne"])
 
-    fact = _search_wikipedia(raw) or _search_ddg(raw)
+    fact = _search_facts(raw)
     if fact:
         intro = random.choice([
             "Вот что я нашла в сети:\n",
