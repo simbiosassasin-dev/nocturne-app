@@ -252,12 +252,41 @@ class SearchPage(BasePage):
 
 # --- Очередь / плеер ---
 
+    def music_nav_bar(self, active_key):
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+        for key, title in [("queue", "▶ Очередь и плеер"), ("playlists", "♫ Плейлисты"), ("sources", "⚯ Источники и ссылки")]:
+            b = QPushButton(title)
+            if key == active_key:
+                b.setObjectName("primary")
+            else:
+                b.setObjectName("chip")
+            b.clicked.connect(lambda _=False, k=key: self.window().select(k) if hasattr(self.window(), "select") else None)
+            bar.addWidget(b)
+        bar.addStretch(1)
+        back = QPushButton("← В профиль")
+        back.setObjectName("chip")
+        back.clicked.connect(lambda: self.window().select("profile") if hasattr(self.window(), "select") else None)
+        bar.addWidget(back)
+        self.layout_.addLayout(bar)
+
 class QueuePage(BasePage):
     title = "Плеер"
 
     def __init__(self, sig):
         super().__init__(sig)
-        self.header("Очередь воспроизведения")
+        self.header("Моя музыка · Плеер", "Очередь · Плейлисты · Ссылки и источники")
+        self.music_nav_bar("queue")
+        url_row = QHBoxLayout()
+        self.quick_url = QLineEdit()
+        self.quick_url.setPlaceholderText("Вставь ссылку на аудио / поток / YouTube / SoundCloud…")
+        self.quick_url.returnPressed.connect(self._play_quick_url)
+        btn_url = QPushButton("▶ Играть по ссылке")
+        btn_url.setObjectName("primary")
+        btn_url.clicked.connect(self._play_quick_url)
+        url_row.addWidget(self.quick_url, 1)
+        url_row.addWidget(btn_url)
+        self.layout_.addLayout(url_row)
         self.now = card()
         nl = QHBoxLayout(self.now)
         self.rune = label("✦", "big")
@@ -286,6 +315,16 @@ class QueuePage(BasePage):
             bar.addWidget(b)
         bar.addStretch(1)
         self.layout_.addLayout(bar)
+
+    def _play_quick_url(self):
+        u = self.quick_url.text().strip()
+        if not u:
+            return
+        if not (u.startswith("http://") or u.startswith("https://")) and "." in u:
+            u = "https://" + u
+        tr = store.norm_track({"title": u.split("/")[-1] or u, "url": u, "source": "url"})
+        self.quick_url.clear()
+        self.sig.play_tracks.emit([tr], 0)
 
     def reload(self):
         q = player.load_queue()
@@ -488,7 +527,8 @@ class PlaylistsPage(BasePage):
 
     def __init__(self, sig):
         super().__init__(sig)
-        self.header("Плейлисты", "Синхронизируются между устройствами")
+        self.header("Моя музыка · Плейлисты", "Синхронизируются между устройствами")
+        self.music_nav_bar("playlists")
         body = QHBoxLayout()
         left = QVBoxLayout()
         self.list = QListWidget()
@@ -612,7 +652,8 @@ class SourcesPage(BasePage):
 
     def __init__(self, sig):
         super().__init__(sig)
-        self.header("Сохранённые ссылки и коллекции", "До 15 источников")
+        self.header("Моя музыка · Источники и ссылки", "До 15 источников")
+        self.music_nav_bar("sources")
         top = QHBoxLayout()
         self.url = QLineEdit()
         self.url.setPlaceholderText("https://…  (страница, плейлист или аудио)")
