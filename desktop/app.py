@@ -302,14 +302,14 @@ class MainWindow(QMainWindow):
         ptw.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         pl.addWidget(ptw, 1)
 
-        self.btn_prev = QPushButton("⏮")
+        self.btn_prev = QPushButton("⏮\uFE0E")
         self.btn_prev.setObjectName("playerIcon")
         self.btn_play = QPushButton("▶")
         self.btn_play.setObjectName("play")
         self.btn_play.setFixedWidth(40)
-        self.btn_next = QPushButton("⏭")
+        self.btn_next = QPushButton("⏭\uFE0E")
         self.btn_next.setObjectName("playerIcon")
-        self.btn_repeat = QPushButton("🔁")
+        self.btn_repeat = QPushButton("↻")
         self.btn_repeat.setObjectName("playerIcon")
         self.btn_repeat.setToolTip("Повтор: выкл")
         self.btn_repeat.setCursor(Qt.PointingHandCursor)
@@ -902,15 +902,15 @@ class MainWindow(QMainWindow):
         mode = mode or player.get_repeat()
         gold = themes.active_palette().get("gold", "#D4B06A")
         if mode == player.REPEAT_ONE:
-            btn.setText("🔂")
+            btn.setText("↻1")
             btn.setToolTip("Повтор одного трека (1): вкл")
             btn.setStyleSheet(f"color: {gold};")
         elif mode == player.REPEAT_ALL:
-            btn.setText("🔁")
+            btn.setText("↻")
             btn.setToolTip("Повтор всего списка: вкл")
             btn.setStyleSheet(f"color: {gold};")
         else:
-            btn.setText("🔁")
+            btn.setText("↻")
             btn.setToolTip("Повтор: выкл")
             btn.setStyleSheet("")
 

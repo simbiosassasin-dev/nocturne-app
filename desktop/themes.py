@@ -103,8 +103,8 @@ QPushButton:hover {{ border-color: {t['gold']}; background: {t['glow']}; }}
 QPushButton:pressed {{ background: {t['blood']}; color: {t['on_accent']}; }}
 QPushButton:disabled {{ color: {t['ash']}; border-color: {t['panel2']}; }}
 QPushButton#nav {{
-    background: transparent; border: 1px solid transparent;
-    text-align: left; padding: 10px 14px; font-size: 13px;
+    background: transparent; color: {t['bone']}; border: 1px solid transparent;
+    text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 500;
 }}
 QPushButton#nav:hover {{ background: {t['panel2']}; border-color: {t['glow']}; }}
 QPushButton#navActive {{
@@ -117,21 +117,23 @@ QPushButton#primary {{
 QPushButton#primary:hover {{ background: {t['gold']}; color: {t['ink']}; }}
 QPushButton#play {{ background: {t['blood']}; border: 1px solid {t['gold']}; color: {t['on_accent']}; font-size: 16px; }}
 QPushButton#icon {{
-    background: transparent; border: 1px solid {t['glow']}; border-radius: 8px;
-    padding: 6px 10px; min-width: 32px;
+    background: {t['panel2']}; color: {t['bone']}; border: 1px solid {t['glow']}; border-radius: 8px;
+    padding: 6px 10px; min-width: 32px; font-weight: 700;
 }}
+QPushButton#icon:hover {{ border-color: {t['gold']}; color: {t['gold']}; background: {t['glow']}; }}
 QPushButton#adblockBtn {{
-    background: transparent; border: 1px solid {t['glow']}; border-radius: 8px;
-    padding: 2px; font-size: 15px; color: {t['ash']};
+    background: {t['panel2']}; border: 1px solid {t['glow']}; border-radius: 8px;
+    padding: 2px; font-size: 15px; color: {t['bone']};
     font-family: 'Twemoji', 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif;
 }}
 QPushButton#adblockBtn:checked {{
     background: {t['glow']}; border-color: {t['gold']}; color: {t['gold']};
 }}
 QPushButton#playerIcon {{
-    background: transparent; border: 1px solid {t['glow']}; border-radius: 8px;
-    padding: 6px 7px; min-width: 28px; max-width: 34px;
+    background: {t['panel2']}; color: {t['bone']}; border: 1px solid {t['glow']}; border-radius: 8px;
+    padding: 6px 7px; min-width: 30px; max-width: 36px; font-weight: 700; font-size: 14px;
 }}
+QPushButton#playerIcon:hover {{ border-color: {t['gold']}; color: {t['gold']}; background: {t['glow']}; }}
 QLineEdit {{
     background: {t['panel2']}; color: {t['bone']};
     border: 1px solid {t['glow']}; border-radius: 8px;
@@ -255,7 +257,7 @@ QPushButton#packTab:checked {{
 QPushButton#delPost {{ padding: 6px 14px; min-width: 100px; }}
 QFrame#hubBar {{ background: transparent; border: none; }}
 QPushButton#hubGear {{
-    background: transparent; border: 1px solid {t['glow']}; border-radius: 8px;
+    background: {t['panel2']}; color: {t['bone']}; border: 1px solid {t['glow']}; border-radius: 8px;
     padding: 0; min-width: 26px; max-width: 26px;
     min-height: 26px; max-height: 26px; font-size: 13px;
 }}
