@@ -1690,7 +1690,7 @@ class NocturneApp:
 
         def _work():
             try:
-                rels = updater.fetch_releases()
+                rels = updater.fetch_releases(asset_name="Nocturne.apk")
             except Exception as exc:
                 rels = exc
 

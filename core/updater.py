@@ -14,8 +14,15 @@ API_RELEASES = "https://" + "api" + chr(46) + "github" + chr(46) + "com/repos/" 
 
 
 def current_platform_asset():
-    """Возвращает только имя APK-файла для списка обновлений."""
-    return "Nocturne.apk"
+    """Возвращает имя файла установщика для текущей ОС."""
+    if hasattr(sys, "getandroidapilevel") or "ANDROID_ROOT" in os.environ:
+        return "Nocturne.apk"
+    sys_name = platform.system().lower()
+    if sys_name == "windows":
+        return "Nocturne-Setup-x64.exe"
+    if sys_name == "linux":
+        return "nocturne_amd64.deb"
+    return "Nocturne-Setup-x64.exe"
 
 
 def installed_build_info():
@@ -34,9 +41,9 @@ def installed_build_info():
     return {"sha": "", "tag": "local", "date": ""}
 
 
-def fetch_releases(timeout=10):
-    """Загружает список сборок (актуальную + прошлые версии) для текущей ОС."""
-    asset_name = current_platform_asset()
+def fetch_releases(timeout=10, asset_name=None):
+    """Загружает список сборок для указанного файла или текущей ОС."""
+    asset_name = asset_name or current_platform_asset()
     req = urllib.request.Request(
         API_RELEASES,
         headers={"User-Agent": "Nocturne-Updater/1.0", "Accept": "application/vnd.github+json"},
