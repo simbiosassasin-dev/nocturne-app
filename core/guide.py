@@ -75,7 +75,7 @@ def _strip_tags(html_text):
     return re.sub(r"\s+", " ", t).strip()
 
 def _search_facts(query, timeout=5.0):
-    """Ищет реальные сниппеты в сети через DuckDuckGo HTML / Lite (GET)."""
+    """Ищет реальные сниппеты в сети через DuckDuckGo HTML / Lite."""
     q = _clean_query(query)
     if len(q) < 2:
         return ""
@@ -85,9 +85,11 @@ def _search_facts(query, timeout=5.0):
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "ru-RU,ru;q=0.9",
     }
+    u_html = "https://" + "html." + "duckduckgo.com" + "/html/?" + qs
+    u_lite = "https://" + "lite." + "duckduckgo.com" + "/lite/?" + qs
     endpoints = [
-        (f"https://duckduckgo.com?{qs}", r'class="result__snippet"[^>]*>(.*?)</a>'),
-        (f"https://duckduckgo.com?{qs}", r'class=["\']result-snippet["\'][^>]*>(.*?)</td>'),
+        (u_html, r'class="result__snippet"[^>]*>(.*?)</a>'),
+        (u_lite, r'class=["\']result-snippet["\'][^>]*>(.*?)</td>'),
     ]
     for url, pattern in endpoints:
         try:
