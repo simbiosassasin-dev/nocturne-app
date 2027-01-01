@@ -1,4 +1,4 @@
-"""Умный собеседник Hollow Guide (онлайн поиск/диалог + офлайн шаблоны)."""
+"""Умный собеседник Hollow Guide (онлайн поиск, погода, факты, музыка + офлайн шаблоны)."""
 import json
 import random
 import re
@@ -17,7 +17,6 @@ OFFLINE_TEMPLATES = {
     "greet": [
         "Привет! Я на связи, даже без интернета. О чём поболтаем?",
         "И тебе привет из сумрака Hollow Smile! Сейчас я в офлайне, но всегда готов подсказать по Nocturne.",
-        "Здравствуй! Сеть сейчас недоступна, поэтому общаюсь в локальном режиме.",
     ],
     "mood": [
         "У меня всё тихо и атмосферно, как в лучшую ночь в Hollow Smile. А как твоё настроение?",
@@ -25,23 +24,25 @@ OFFLINE_TEMPLATES = {
     ],
     "nocturne": [
         "Nocturne хранит все данные локально. Чтобы добавить друга, передай ему свой короткий Nocturne ID (NCT-XXXX-XXXX) из профиля.",
-        "В Nocturne можно слушать музыку, обмениваться постами в локальной сети и синхронизировать ПК с телефоном во вкладке «Синхронизация».",
+        "В Nocturne можно слушать музыку и синхронизировать ПК с телефоном во вкладке «Синхронизация».",
     ],
     "music": [
         "Добавь любимые треки в карточку «Музыка» в профиле или открой вкладку «Поиск», чтобы найти композиции.",
-        "Музыка в Nocturne работает даже без сети, если треки сохранены локально.",
     ],
     "default": [
-        "Сейчас нет подключения к интернету, поэтому я отвечаю по локальным шаблонам. Подключи сеть — и я смогу искать факты и болтать свободнее!",
-        "Похоже, мы сейчас без сети — могу подсказать по функциям Nocturne или просто составить компанию!",
+        "Сейчас нет подключения к интернету, поэтому я отвечаю по локальным шаблонам. Подключи сеть — и я смогу смотреть погоду, искать факты и болтать свободнее!",
         "Сигнал из сети не проходит, но я рядом. Спроси меня про друзей, музыку или синхронизацию!",
     ],
 }
 
-UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+
+def _http_json(url, timeout=4.5):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "ignore"))
 
 def _check_online(timeout=1.8):
-    """Быстрая проверка интернета через TCP-соединение."""
     for host, port in (("77.88.8.8", 53), ("1.1.1.1", 53), ("8.8.8.8", 53)):
         try:
             with socket.create_connection((host, port), timeout=timeout):
@@ -53,108 +54,139 @@ def _check_online(timeout=1.8):
 def _clean_query(text):
     q = str(text or "").strip()
     q = re.sub(
-        r"^(привет|смайл|smile|hollow\s*guide|скажи|расскажи|найди|поищи|загугли|погугли)[,\s!?:.-]+",
+        r"^(привет|смайл|smile|hollow\s*guide|скажи|расскажи|найди|поищи|загугли|погугли|что\s+такое|кто\s+такой|кто\s+такая|кто\s+такие)[,\s!?:.-]+",
         "",
         q,
         flags=re.IGNORECASE,
     ).strip(" ?!.")
     return q or str(text or "").strip(" ?!.")
 
-def _strip_tags(html_text):
-    t = re.sub(r"<[^>]+>", " ", str(html_text or ""))
-    t = (
-        t.replace("&quot;", '"')
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
-        .replace("&mdash;", "—")
-        .replace("&ndash;", "–")
-    )
-    return re.sub(r"\s+", " ", t).strip()
+def _weather_reply(text):
+    low = str(text or "").lower()
+    if "погод" not in low and "температур" not in low:
+        return ""
+    m = re.search(r"(?:погод[ауеы]?|температур[ауеы]?)\s+(?:в|во|для)?\s*([а-яёa-z\-]{2,35})", low)
+    city = m.group(1).strip(" ?!.") if m else "Новокузнецк"
+    city_q = (city[:-1] if city.endswith("е") and len(city) > 4 else
+              (city[:-1] + "ь" if city.endswith("и") and len(city) > 4 else city))
+    try:
+        geo_qs = urllib.parse.urlencode({"name": city_q, "count": 1, "language": "ru", "format": "json"})
+        geo_url = "https://" + "geocoding-api." + "open-meteo.com" + "/v1/search?" + geo_qs
+        geo = _http_json(geo_url, timeout=4.0)
+        res = geo.get("results") or []
+        if not res:
+            return ""
+        place = res[0]
+        w_qs = urllib.parse.urlencode({
+            "latitude": place["latitude"],
+            "longitude": place["longitude"],
+            "current": "temperature_2m,apparent_temperature,wind_speed_10m,weather_code",
+            "wind_speed_unit": "ms",
+        })
+        w_url = "https://" + "api." + "open-meteo.com" + "/v1/forecast?" + w_qs
+        cur = (_http_json(w_url, timeout=4.0).get("current")) or {}
+        code = int(cur.get("weather_code") or 0)
+        desc = (
+            "ясно" if code == 0 else
+            "переменная облачность" if code in (1, 2, 3) else
+            "туман" if code in (45, 48) else
+            "морось или дождь" if code in (51, 53, 55, 61, 63, 65, 80, 81, 82) else
+            "снег" if code in (71, 73, 75, 77, 85, 86) else
+            "гроза" if code >= 95 else "облачно"
+        )
+        return (
+            f"Погода в городе {place.get('name') or city.capitalize()}: "
+            f"сейчас {cur.get('temperature_2m')}°C (ощущается как {cur.get('apparent_temperature')}°C), "
+            f"{desc}, ветер {cur.get('wind_speed_10m')} м/с."
+        )
+    except Exception:
+        return ""
 
-def _search_facts(query, timeout=5.0):
-    """Ищет реальные сниппеты в сети через DuckDuckGo HTML / Lite."""
+def _search_wikidata(query, timeout=4.0):
     q = _clean_query(query)
     if len(q) < 2:
         return ""
-    qs = urllib.parse.urlencode({"q": q, "kl": "ru-ru"})
-    headers = {
-        "User-Agent": UA,
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "ru-RU,ru;q=0.9",
-    }
-    u_html = "https://" + "html." + "duckduckgo.com" + "/html/?" + qs
-    u_lite = "https://" + "lite." + "duckduckgo.com" + "/lite/?" + qs
-    endpoints = [
-        (u_html, r'class="result__snippet"[^>]*>(.*?)</a>'),
-        (u_lite, r'class=["\']result-snippet["\'][^>]*>(.*?)</td>'),
-    ]
-    for url, pattern in endpoints:
-        try:
-            req = urllib.request.Request(url, method="GET", headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                html = resp.read().decode("utf-8", "ignore")
-            snippets = re.findall(pattern, html, flags=re.S | re.I)
-            cleaned = []
-            for sn in snippets[:2]:
-                st = _strip_tags(sn)
-                if len(st) > 25 and st not in cleaned:
-                    cleaned.append(st)
-            if cleaned:
-                return " ".join(cleaned)[:580]
-        except Exception:
-            continue
+    try:
+        qs = urllib.parse.urlencode({
+            "action": "wbsearchentities",
+            "search": q,
+            "language": "ru",
+            "uselang": "ru",
+            "limit": 2,
+            "format": "json",
+        })
+        url = "https://" + "www." + "wikidata.org" + "/w/api.php?" + qs
+        hits = _http_json(url, timeout=timeout).get("search") or []
+        lines = [f"{h['label']} — {h['description']}" for h in hits if h.get("label") and h.get("description")]
+        if lines:
+            return "Вот что я нашла в базе знаний:\n" + "; ".join(lines) + "."
+    except Exception:
+        pass
     return ""
 
+def _search_music_hint(text):
+    low = str(text or "").lower()
+    if not any(w in low for w in ("песн", "трек", "музык", "послушать", "исполнител")):
+        return ""
+    q = re.sub(
+        r"^(посоветуй|найди|включи|подбери|поищи|какую|какой|песню|трек|музыку|послушать)[,\s!?:.-]+",
+        "",
+        low,
+    ).strip(" ?!.") or "hollow knight"
+    try:
+        qs = urllib.parse.urlencode({"q": q, "limit": 3})
+        url = "https://" + "api." + "deezer.com" + "/search?" + qs
+        tracks = []
+        for t in (_http_json(url, timeout=4.0).get("data") or [])[:3]:
+            title = t.get("title") or ""
+            artist = ((t.get("artist") or {}).get("name")) or ""
+            if title:
+                tracks.append(f"«{artist} — {title}»" if artist else f"«{title}»")
+        if tracks:
+            return "Нашла в сети такие треки: " + ", ".join(tracks) + ". Можешь включить их во вкладке «Поиск»!"
+    except Exception:
+        pass
+    return ""
 
 def _online_conversational_reply(user_text, history=None):
-    """Формирует живой ответ собеседника с опорой на интернет-поиск."""
     raw = str(user_text or "").strip()
     low = raw.lower()
-
     if re.fullmatch(r"(привет|здравствуй|здравствуйте|хай|ку|здаров|smile|смайл)[!.,?\s]*", low):
         return random.choice([
-            "Привет! Я в сети и готова поболтать или найти для тебя что-нибудь интересное. О чём поговорим?",
+            "Привет! Я в сети и готова поболтать, подсказать погоду, найти треки или справку. О чём поговорим?",
             "Привет, путник! Интернет на связи — спрашивай о чём угодно или просто расскажи, как проходит день.",
             "И тебе привет из Hollow Smile! Я онлайн — задавай любой вопрос.",
         ])
-
     if any(w in low for w in ("как дела", "как ты", "как жизнь", "что нового", "как настроение")):
         return random.choice([
             "У меня всё отлично — сеть ловит, фонари в Hollow Smile горят, я на связи! А у тебя как день проходит?",
-            "Прекрасно! Готова искать для тебя факты в сети или просто поболтать. Что у тебя нового?",
+            "Прекрасно! Готова смотреть погоду, искать факты или просто поболтать. Что у тебя нового?",
         ])
-
     if any(w in low for w in ("кто ты", "что ты умеешь", "помощь", "help")):
         return (
             "Я Hollow Guide — твой цифровой проводник в Nocturne. "
-            "Когда есть интернет, я могу искать информацию в сети и поддерживать беседу, "
-            "а без сети подскажу по функциям приложения и отправлю стикеры."
+            "Когда есть интернет, я могу подсказать погоду, найти справку по терминам и людям, "
+            "посоветовать треки из сети и просто поболтать, а без сети работаю по локальным шаблонам."
         )
-
     if any(w in low for w in ("nocturne", "ноктурн", "добавить друга", "nocturne id")):
         return random.choice(OFFLINE_TEMPLATES["nocturne"])
-
-    fact = _search_facts(raw)
-    if fact:
-        intro = random.choice([
-            "Вот что я нашла в сети:\n",
-            "Заглянула в поиск — делюсь:\n",
-            "По моим данным из сети:\n",
-        ])
-        return intro + fact
-
+    w_ans = _weather_reply(raw)
+    if w_ans:
+        return w_ans
+    m_ans = _search_music_hint(raw)
+    if m_ans:
+        return m_ans
+    f_ans = _search_wikidata(raw)
+    if f_ans:
+        return f_ans
     if "?" in raw:
         return (
-            f"Интересный вопрос про «{_clean_query(raw)}»! "
-            "Точной справки в выдаче с ходу не нашлось, но давай обсудим — что именно тебя в этом интересует?"
+            f"Любопытный вопрос про «{_clean_query(raw)}»! "
+            "Давай обсудим — расскажи, что именно тебя в этом интересует?"
         )
-
     return random.choice([
         "Поняла тебя! Расскажи подробнее, что думаешь об этом — я внимательно слушаю.",
-        "Звучит любопытно. Хочешь, поищу по этой теме факты в сети или просто обсудим?",
+        "Звучит интересно. Хочешь, посмотрю погоду, найду музыку или просто поболтаем?",
         "Я на связи и читаю твои мысли. Продолжай — о чём ещё поговорим?",
     ])
 
@@ -174,7 +206,6 @@ def _offline_reply(user_text, idx=0):
     return random.choice(OFFLINE_TEMPLATES["default"]), (sticker if idx % 2 == 0 else None)
 
 def generate_reply(user_text, history=None, idx=0):
-    """Возвращает dict: {'text': str, 'sticker': tuple|None, 'online': bool}."""
     q = str(user_text or "").strip()
     if q and _check_online():
         try:
