@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
     QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
     QProgressBar, QPushButton, QSlider, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QVBoxLayout, QWidget, QScrollArea
 )
 
 from core import paths, player, seasons, store, sync as sync_mod
@@ -804,6 +804,16 @@ class SettingsPage(BasePage):
     def __init__(self, sig):
         super().__init__(sig)
         self.header("Оформление и предпочтения")
+        _outer_layout = self.layout_
+        _scroll = QScrollArea()
+        _scroll.setWidgetResizable(True)
+        _scroll.setFrameShape(QFrame.NoFrame)
+        _scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        _content = QWidget()
+        _content.setStyleSheet("background: transparent;")
+        self.layout_ = QVBoxLayout(_content)
+        self.layout_.setContentsMargins(0, 0, 10, 12)
+        self.layout_.setSpacing(14)
         self.layout_.addWidget(label("ОБНОВЛЕНИЯ И ОТКАТ ВЕРСИЙ", "gold"))
         upd_box = card()
         upd_lay = QVBoxLayout(upd_box)
@@ -845,17 +855,25 @@ class SettingsPage(BasePage):
         self.theme_cards = {}
         for tid, t in themes.THEMES.items():
             c = card()
+            c.setMinimumHeight(145)
             vl = QVBoxLayout(c)
+            vl.setContentsMargins(14, 14, 14, 14)
+            vl.setSpacing(8)
             sw = QHBoxLayout()
+            sw.setSpacing(6)
             for key in ("ink", "panel", "blood", "gold"):
                 swatch = QLabel()
-                swatch.setFixedSize(22, 22)
-                swatch.setStyleSheet(f"background:{t[key]};border:1px solid {t['ash']};border-radius:4px;")
+                swatch.setFixedSize(26, 26)
+                swatch.setStyleSheet(f"background:{t[key]};border:1px solid {t['ash']};border-radius:5px;")
                 sw.addWidget(swatch)
+            sw.addStretch(1)
             vl.addLayout(sw)
             vl.addWidget(label(t["name"], "title"))
-            vl.addWidget(label(t["desc"], "muted", True))
+            desc_lbl = label(t["desc"], "muted", True)
+            desc_lbl.setMinimumHeight(32)
+            vl.addWidget(desc_lbl)
             b = QPushButton("Выбрать")
+            b.setMinimumHeight(32)
             b.clicked.connect(lambda _=False, k=tid: self.set_theme(k))
             vl.addWidget(b)
             th.addWidget(c, 1)
@@ -895,7 +913,8 @@ class SettingsPage(BasePage):
         rl = QHBoxLayout()
         for rune in themes.RUNES:
             b = QPushButton(rune)
-            b.setFixedWidth(44)
+            b.setFixedSize(48, 36)
+            b.setStyleSheet("font-size: 16px;")
             b.clicked.connect(lambda _=False, r=rune: self.set_rune(r))
             rl.addWidget(b)
         rl.addStretch(1)
@@ -953,12 +972,16 @@ class SettingsPage(BasePage):
         v2.addWidget(self.vol)
         save = QPushButton("Сохранить предпочтения")
         save.setObjectName("primary")
+        save.setMinimumHeight(34)
         save.clicked.connect(self.save)
         v2.addWidget(save)
         v2.addStretch(1)
         form.addLayout(v2, 1)
         self.layout_.addLayout(form)
         self.layout_.addStretch(1)
+        _scroll.setWidget(_content)
+        _outer_layout.addWidget(_scroll, 1)
+        self.layout_ = _outer_layout
 
     def reload(self):
         p = store.load_prefs()
