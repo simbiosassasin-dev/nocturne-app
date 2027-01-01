@@ -618,7 +618,7 @@ class ChatPage(BasePage):
                         "text": "",
                         "sticker": {"pack": stk[0], "id": stk[1]},
                     })
-            QTimer.singleShot(0, finish)
+            QTimer.singleShot(0, self, finish)
 
         threading.Thread(target=worker, daemon=True).start()
 
