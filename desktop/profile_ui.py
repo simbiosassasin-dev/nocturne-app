@@ -442,6 +442,12 @@ class BadgesDialog(QDialog):
         verify_btn.clicked.connect(self._verify)
         root.addWidget(verify_btn)
 
+        if badges_mod.can_issue_owner():
+            owner_btn = QPushButton("🔑 Выдать значок (Владелец)")
+            owner_btn.setToolTip("Подписать и выдать выбранный значок напрямую в режиме владельца")
+            owner_btn.clicked.connect(lambda: self._owner_issue([self.platform.currentData()]))
+            root.addWidget(owner_btn)
+
         self.result_lbl = label("", "muted", True)
         root.addWidget(self.result_lbl)
 
