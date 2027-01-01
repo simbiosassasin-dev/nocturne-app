@@ -3,3 +3,4 @@ flet-audio==1.2.0
 flet-video==1.2.0
 flet-camera==1.2.0
 Pillow==13.0.0
+pyzbar

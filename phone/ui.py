@@ -3195,6 +3195,129 @@ class NocturneApp:
             border=ft.Border.all(1, hexrgba(t["gold"], 0.24)),
         )
 
+    def _decode_qr_from_bytes(self, raw_bytes):
+        if not raw_bytes:
+            return ""
+        try:
+            import io
+            from PIL import Image, ImageOps
+            from pyzbar.pyzbar import decode as zbar_decode
+            im = Image.open(io.BytesIO(bytes(raw_bytes)))
+            for variant in (im, ImageOps.grayscale(im), ImageOps.autocontrast(ImageOps.grayscale(im))):
+                res = zbar_decode(variant)
+                for item in (res or []):
+                    val = item.data.decode("utf-8", "ignore").strip()
+                    if val:
+                        return val
+        except Exception:
+            pass
+        return ""
+
+    def _decode_qr_from_file(self, file_path):
+        try:
+            with open(file_path, "rb") as f:
+                return self._decode_qr_from_bytes(f.read())
+        except Exception:
+            return ""
+
+    def _close_qr_scanner(self, e=None):
+        self._qr_scanning_active = False
+        host = getattr(self, "_qr_camera_overlay", None)
+        if host is not None:
+            try:
+                self.page.overlay.remove(host)
+                self.page.update()
+            except Exception:
+                pass
+        self._qr_camera_overlay = None
+        self._qr_camera_ctl = None
+
+    def _open_qr_scanner(self, e=None):
+        """Открывает камеру телефона/планшета для сканирования QR-кода друга."""
+        try:
+            import flet_camera as fc
+        except Exception:
+            self.toast("Камера недоступна — выберите QR из галереи")
+            return
+        t = self._colors()
+        status = ft.Text("Наведите камеру на QR-код друга…", size=12, color=t["gold"])
+        try:
+            camera = fc.Camera()
+            self._qr_camera_ctl = camera
+        except Exception as exc:
+            self.toast("Не удалось запустить камеру: " + str(exc)[:80])
+            return
+
+        self._qr_scanning_active = True
+
+        def on_decoded(code):
+            self._close_qr_scanner()
+            self.friend_code_draft = code
+            self.toast("QR-код считан — отправляю заявку…")
+            self._friend_send_request()
+
+        async def scan_once(e=None):
+            if not getattr(self, "_qr_scanning_active", False):
+                return
+            try:
+                data = await camera.take_picture()
+                code = self._decode_qr_from_bytes(data)
+                if code:
+                    on_decoded(code)
+                    return
+                status.value = "QR пока не распознан — держите камеру ровнее…"
+                try:
+                    status.update()
+                except Exception:
+                    pass
+            except Exception as exc:
+                status.value = "Ожидание камеры: " + str(exc)[:70]
+                try:
+                    status.update()
+                except Exception:
+                    pass
+
+        async def auto_scan_loop():
+            await asyncio.sleep(1.0)
+            while getattr(self, "_qr_scanning_active", False):
+                await scan_once()
+                await asyncio.sleep(1.1)
+
+        host = ft.Container(
+            left=0, top=0, right=0, bottom=0, bgcolor="#070506",
+            padding=14,
+            content=ft.Column([
+                ft.Row([
+                    ft.Text("📷 Сканер QR-кода друга", size=15,
+                            weight=ft.FontWeight.W_700, color=t["bone"], expand=True),
+                    self._icon_btn(ft.Icons.CLOSE, self._close_qr_scanner,
+                                   size=36, icon_size=18),
+                ]),
+                ft.Container(
+                    content=camera,
+                    expand=True,
+                    border_radius=14,
+                    border=ft.Border.all(2, hexrgba(t["gold"], 0.55)),
+                    clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                ),
+                status,
+                ft.Row([
+                    self._btn("📸 Сканировать сейчас", scan_once,
+                              tone="gold", height=42, expand=True),
+                    self._btn("🖼 Из галереи",
+                              action=self._pick_action("qr_image"),
+                              tone="plain", height=42, expand=True),
+                ], spacing=8),
+            ], spacing=10),
+        )
+        self._qr_camera_overlay = host
+        try:
+            self.page.overlay.append(host)
+            self.page.update()
+            self.page.run_task(auto_scan_loop)
+        except Exception:
+            pass
+
     def _friend_toggle_hub(self, e=None):
         self.friends_hub_open = not getattr(self, "friends_hub_open", False)
         self._friend_qr_shown = False
@@ -3375,8 +3498,14 @@ class NocturneApp:
                 bgcolor=hexrgba(t["panel2"], 0.6),
                 border=ft.Border.all(1, hexrgba(t["gold"], 0.22)),
             ),
-            ft.Text("Добавить друга по Nocturne ID или коду", size=11,
+            ft.Text("Добавить друга по Nocturne ID, QR или коду", size=11,
                     weight=ft.FontWeight.W_700, color=t["gold"]),
+            ft.Row([
+                self._btn("📷 Сканировать QR", self._open_qr_scanner,
+                          tone="gold", height=34, text_size=11, expand=True),
+                self._btn("🖼 QR из фото", action=self._pick_action("qr_image"),
+                          tone="plain", height=34, text_size=11),
+            ], spacing=6),
             self._input(value=self.friend_code_draft,
                         placeholder="NCT-XXXX-XXXX или NOCTURNE-FRIEND-…",
                         on_change=self._friend_on_code_change, height=40, text_size=10),
@@ -4165,6 +4294,8 @@ class NocturneApp:
                        "multiple": False, "with_data": True},
         "post_image": {"file_type": ft.FilePickerFileType.IMAGE,
                        "multiple": False, "with_data": True},
+        "qr_image": {"file_type": ft.FilePickerFileType.IMAGE,
+                     "multiple": False, "with_data": True},
         "music": {"file_type": ft.FilePickerFileType.AUDIO,
                   "multiple": True, "with_data": False},
     }
@@ -4318,6 +4449,14 @@ class NocturneApp:
             self._post_image = img
             self.toast("Картинка прикреплена")
             self.request_redraw(force=True)
+        elif channel == "qr_image":
+            code = self._decode_qr_from_file(img)
+            if not code:
+                self.toast("QR-код на изображении не найден")
+                return
+            self.friend_code_draft = code
+            self.toast("QR-код распознан!")
+            self._friend_send_request()
 
     async def _pick_with_timeout(self, channel, **overrides):
         """Императивный вызов с широким лимитом (десктоп/программный сценарий).
