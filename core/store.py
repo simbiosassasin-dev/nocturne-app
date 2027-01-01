@@ -669,6 +669,8 @@ def profile_create_group(profile, name, desc="", avatar=""):
         "name": str(name or "Новая группа")[:60],
         "desc": str(desc or "")[:300],
         "avatar": "",
+        "cover": "",
+        "subscribers": ["me"],
         "created": int(time.time()),
         "posts": [],
     }
@@ -708,6 +710,49 @@ def profile_group_image(gid, src):
     dst_dir = profile_group_dir(gid)
     os.makedirs(dst_dir, exist_ok=True)
     return _copy_unique(dst_dir, src)
+
+
+def profile_group_set_media(profile, gid, avatar=None, cover=None):
+    """Обновляет аватарку и/или обложку группы с копированием в profile_groups/<gid>/."""
+    g = profile_group(profile, gid)
+    if not g:
+        return False
+    dst_dir = profile_group_dir(gid)
+    os.makedirs(dst_dir, exist_ok=True)
+    if avatar is not None:
+        g["avatar"] = _copy_unique(dst_dir, avatar) if (avatar and os.path.isfile(avatar)) else ""
+    if cover is not None:
+        g["cover"] = _copy_unique(dst_dir, cover) if (cover and os.path.isfile(cover)) else ""
+    return True
+
+
+def profile_group_subscribers(profile, gid):
+    """Возвращает список ID подписчиков группы (минимум создатель 'me')."""
+    g = profile_group(profile, gid)
+    if not g:
+        return []
+    subs = g.get("subscribers")
+    if not isinstance(subs, list):
+        subs = ["me"]
+        g["subscribers"] = subs
+    return subs
+
+
+def profile_group_toggle_sub(profile, gid, uid="me"):
+    """Переключает подписку пользователя uid на группу. Возвращает (подписан_ли, всего)."""
+    g = profile_group(profile, gid)
+    if not g:
+        return False, 0
+    subs = list(profile_group_subscribers(profile, gid))
+    uid = str(uid or "me")
+    if uid in subs:
+        subs.remove(uid)
+        subscribed = False
+    else:
+        subs.append(uid)
+        subscribed = True
+    g["subscribers"] = subs
+    return subscribed, len(subs)
 
 
 def profile_group_add_post(profile, gid, post):

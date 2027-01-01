@@ -31,25 +31,70 @@ class GroupPage(BasePage):
         self._post_track = None
         self._editing = None
 
-        # --- Шапка: назад + аватар + название/описание ---
-        head = QHBoxLayout()
+        # --- Шапка сообщества: баннер-обложка + аватар + подписчики ---
+        hero = card()
+        hl_main = QVBoxLayout(hero)
+        hl_main.setContentsMargins(0, 0, 0, 10)
+        hl_main.setSpacing(8)
+
+        self.cover_lbl = QLabel()
+        self.cover_lbl.setFixedHeight(148)
+        self.cover_lbl.setAlignment(Qt.AlignCenter)
+        self.cover_lbl.setStyleSheet(
+            "border-top-left-radius: 10px; border-top-right-radius: 10px; "
+            "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, "
+            "stop:0 #26141c, stop:0.5 #17121b, stop:1 #2b1d12); "
+            "border-bottom: 1px solid rgba(212, 175, 55, 70);"
+        )
+        cov_overlay = QHBoxLayout(self.cover_lbl)
+        cov_overlay.setContentsMargins(12, 10, 12, 10)
         self.btn_back = QPushButton("← Профиль")
+        self.btn_back.setObjectName("chip")
         self.btn_back.setToolTip("Вернуться в профиль")
         self.btn_back.clicked.connect(lambda: self.sig.open_profile.emit())
-        head.addWidget(self.btn_back)
-        self.avatar = Avatar(44)
+        cov_overlay.addWidget(self.btn_back, 0, Qt.AlignTop | Qt.AlignLeft)
+        cov_overlay.addStretch(1)
+        self.btn_change_cover = QPushButton("🖼 Сменить обложку")
+        self.btn_change_cover.setObjectName("chip")
+        self.btn_change_cover.clicked.connect(self.change_cover)
+        cov_overlay.addWidget(self.btn_change_cover, 0, Qt.AlignTop | Qt.AlignRight)
+        hl_main.addWidget(self.cover_lbl)
+
+        head = QHBoxLayout()
+        head.setContentsMargins(14, 2, 14, 0)
+        head.setSpacing(12)
+        self.avatar = Avatar(62)
+        self.avatar.setCursor(Qt.PointingHandCursor)
+        self.avatar.setToolTip("Нажмите, чтобы сменить аватарку группы")
+        self.avatar.mousePressEvent = lambda _ev: self.change_avatar()
         head.addWidget(self.avatar)
+
         tx = QVBoxLayout()
         tx.setContentsMargins(0, 0, 0, 0)
-        tx.setSpacing(0)
+        tx.setSpacing(3)
         self.name_lbl = label("Группа", "title")
         self.desc_lbl = label("локальное сообщество", "wallHint")
+        self.stats_lbl = label("подписчиков: 1 · записей: 0", "gold")
         tx.addWidget(self.name_lbl)
         tx.addWidget(self.desc_lbl)
+        tx.addWidget(self.stats_lbl)
         head.addLayout(tx, 1)
-        self.post_count_lbl = label("", "muted")
-        head.addWidget(self.post_count_lbl)
-        self.layout_.addLayout(head)
+
+        actions_col = QVBoxLayout()
+        actions_col.setSpacing(6)
+        self.btn_sub = QPushButton("✓ Вы подписаны")
+        self.btn_sub.setObjectName("primary")
+        self.btn_sub.clicked.connect(self.toggle_subscribe)
+        actions_col.addWidget(self.btn_sub)
+
+        self.btn_change_avatar = QPushButton("✎ Аватарка")
+        self.btn_change_avatar.setObjectName("chip")
+        self.btn_change_avatar.clicked.connect(self.change_avatar)
+        actions_col.addWidget(self.btn_change_avatar)
+        head.addLayout(actions_col)
+
+        hl_main.addLayout(head)
+        self.layout_.addWidget(hero)
 
         # --- Композер записи ---
         comp = card()
@@ -116,7 +161,23 @@ class GroupPage(BasePage):
         self.name_lbl.setText(str(group.get("name") or "Группа"))
         self.desc_lbl.setText(str(group.get("desc") or "") or "локальное сообщество")
         posts = group.get("posts") or []
-        self.post_count_lbl.setText(f"записей: {len(posts)}")
+        subs = store.profile_group_subscribers(profile, self._gid)
+        self.stats_lbl.setText(f"подписчиков: {len(subs)}  ·  записей: {len(posts)}")
+        is_sub = "me" in subs
+        self.btn_sub.setText("✓ Вы подписаны" if is_sub else "+ Подписаться")
+        self.btn_sub.setObjectName("primary" if is_sub else "chip")
+        self.btn_sub.style().unpolish(self.btn_sub)
+        self.btn_sub.style().polish(self.btn_sub)
+
+        cover = str(group.get("cover") or "")
+        if cover and os.path.isfile(cover):
+            pm = QPixmap(cover)
+            if not pm.isNull():
+                scaled = pm.scaled(1100, 148, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                self.cover_lbl.setPixmap(scaled)
+        else:
+            self.cover_lbl.clear()
+
         avatar = str(group.get("avatar") or "")
         if avatar and os.path.isfile(avatar):
             self.avatar.set_spec({"kind": "image", "path": avatar})
@@ -125,6 +186,49 @@ class GroupPage(BasePage):
                                   "pack": "hollow_smile_solo",
                                   "id": "19_hollow_smile"})
         self.render_feed(group)
+
+    def change_cover(self):
+        if not self._gid:
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выбрать обложку группы", os.path.expanduser("~"),
+            "Изображения (*.png *.jpg *.jpeg *.webp *.bmp)")
+        if not path:
+            return
+        try:
+            pr = store.load_profile()
+            store.profile_group_set_media(pr, self._gid, cover=path)
+            store.save_profile(pr)
+            self.reload()
+            self.sig.notify.emit("Обложка группы обновлена")
+        except Exception:
+            self.sig.notify.emit("Не удалось обновить обложку")
+
+    def change_avatar(self):
+        if not self._gid:
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выбрать аватарку группы", os.path.expanduser("~"),
+            "Изображения (*.png *.jpg *.jpeg *.webp *.bmp)")
+        if not path:
+            return
+        try:
+            pr = store.load_profile()
+            store.profile_group_set_media(pr, self._gid, avatar=path)
+            store.save_profile(pr)
+            self.reload()
+            self.sig.notify.emit("Аватарка группы обновлена")
+        except Exception:
+            self.sig.notify.emit("Не удалось обновить аватарку")
+
+    def toggle_subscribe(self):
+        if not self._gid:
+            return
+        pr = store.load_profile()
+        sub, cnt = store.profile_group_toggle_sub(pr, self._gid, "me")
+        store.save_profile(pr)
+        self.reload()
+        self.sig.notify.emit("Вы подписались на группу" if sub else "Вы отписались от группы")
 
     def _author_name(self, profile):
         # Этап 7: автор записей — Имя/Фамилия (ник, «Мой профиль»)
