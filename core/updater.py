@@ -75,7 +75,15 @@ def fetch_releases(timeout=10):
             "size": int(target_asset.get("size") or 0),
             "is_latest": str(rel.get("tag_name") or "") == "latest-apk",
         })
-    out.sort(key=lambda x: (0 if x.get("is_latest") else 1))
+    def _build_num(item):
+        m = re.search(r"build-(\d+)", str(item.get("tag") or ""))
+        return int(m.group(1)) if m else 0
+
+    out.sort(key=lambda x: (0 if x.get("is_latest") else 1, -_build_num(x), str(x.get("published_at") or "")), reverse=False)
+    # Если тега latest-apk нет, самым актуальным считаем старший build-N
+    if out and not any(x.get("is_latest") for x in out):
+        out.sort(key=lambda x: (_build_num(x), str(x.get("published_at") or "")), reverse=True)
+        out[0]["is_latest"] = True
     return out
 
 
