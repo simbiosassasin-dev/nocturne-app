@@ -68,7 +68,23 @@ def main():
         page = w.pages["chat"]
         page.input_bar.input.setText("Hollow Guide, ты здесь?")
         page.send()
-        QTimer.singleShot(1600, s3_alpha)
+        # Ответ гида собирается в фоновом потоке и при медленной сети может
+        # прийти заметно позже 1.6 c (проверка онлайна + поиск). Ждём реальный
+        # аватар ответа, но не дольше 16 c, чтобы тест не вис вечно.
+        budget = {"ms": 16000}
+
+        def poll_reply():
+            try:
+                n = len(page.findChildren(Avatar))
+            except Exception:
+                n = 0
+            if n >= 3 or budget["ms"] <= 0:
+                s3_alpha()
+                return
+            budget["ms"] -= 300
+            QTimer.singleShot(300, poll_reply)
+
+        QTimer.singleShot(500, poll_reply)
 
     def s3_alpha():
         page = w.pages["chat"]
@@ -248,7 +264,9 @@ def main():
         p = w.pages["profile"]
         # выравнивание: карточка друзей вровень с блоком ввода поста
         comp_card = p.composer.parentWidget()
-        fr_lbl = next(l for l in p.findChildren(QLabel) if l.text() == "ДРУЗЬЯ")
+        # Заголовок карточки теперь содержит счётчик («ДРУЗЬЯ · 2»).
+        fr_lbl = next(l for l in p.findChildren(QLabel)
+                      if str(l.text() or "").startswith("ДРУЗЬЯ"))
         fr_card = fr_lbl.parentWidget()
         top = lambda wd: wd.mapTo(w, wd.rect().topLeft()).y()
         check(type(fr_card).__name__ == "QFrame" and fr_card.objectName() == "card",

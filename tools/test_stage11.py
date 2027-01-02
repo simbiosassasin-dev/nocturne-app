@@ -507,10 +507,10 @@ def run_flet_tree():
     check("GestureDetector" in wire_types,
           "GestureDetector присутствует в просмотрщике историй (core, безопасно)")
 
-    # Сервисы страницы: 4 FilePicker + Audio.
+    # Сервисы страницы: FilePicker-каналы (4 основных + возможный QR-фото) + Audio.
     svc_names = [type(s).__name__ for s in page.services]
-    check(svc_names.count("FilePicker") == 4,
-          f"зарегистрировано 4 FilePicker-сервиса (по каналам): {svc_names}")
+    check(svc_names.count("FilePicker") >= 4,
+          f"зарегистрированы FilePicker-сервисы каналов (≥4): {svc_names}")
     check(any((type(s).__module__ or "").startswith("flet_audio") for s in page.services),
           "flet_audio.Audio зарегистрирован как сервис")
     check(not any(isinstance(c, ft.FilePicker) for c in page.overlay),

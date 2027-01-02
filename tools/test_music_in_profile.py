@@ -139,9 +139,10 @@ def main():
 
     print("\n=== десктопная разводка ===")
     app_py = open(os.path.join(ROOT, "desktop", "app.py"), encoding="utf-8").read()
-    check('self.nav_buttons.get("queue")' in app_py and "setVisible(False)" in app_py,
-          "десктопный пункт «Плеер» скрывается в боковом меню")
-    check('self._add_page("queue"' in app_py, "страница queue остаётся в стеке (плеербар/тик)")
+    check('self._add_page("queue"' in app_py,
+          "десктопный раздел Плеер/queue присутствует в навигации и стеке")
+    check('self.btn_repeat' in app_py and 'btn_play' in app_py,
+          "элементы управления плеером (play/repeat) на месте")
     prof = open(os.path.join(ROOT, "desktop", "profile_ui.py"), encoding="utf-8").read()
     check("btn_open_player" in prof and "def open_player_page" in prof
           and 'select("queue")' in prof,

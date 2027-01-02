@@ -10,10 +10,17 @@ import json
 import os
 import re
 import socket
+import threading
 import time
 import uuid
 
 from . import paths
+
+# Профиль (profile.json) — общий read-modify-write для UI и фоновых потоков
+# (ответы ИИ-гида на телефоне). Блокировка исключает потерю сообщений при
+# нескольких одновременных append.
+_PROFILE_RW_LOCK = threading.RLock()
+CHAT_HISTORY_LIMIT = 200
 
 DEVICE_ID = os.environ.get("NOCTURNE_DEVICE") or socket.gethostname() or "device"
 DEVICE_NAME = os.environ.get("NOCTURNE_DEVICE_NAME") or socket.gethostname() or "Устройство"
@@ -543,15 +550,42 @@ def load_profile():
 
 
 def save_profile(data):
-    if isinstance(data, dict):
-        data = dict(data)
-        if "about" in data:
-            data["about"] = str(data.get("about") or "")[:ABOUT_MAX_LEN]
-        if "status" in data:
-            data["status"] = str(data.get("status") or "В сети")[:80]
-        if "emblem" in data and str(data["emblem"]) not in PROFILE_EMBLEMS:
-            data["emblem"] = "none"
-    save_json(paths.PROFILE, data)
+    with _PROFILE_RW_LOCK:
+        if isinstance(data, dict):
+            data = dict(data)
+            if "about" in data:
+                data["about"] = str(data.get("about") or "")[:ABOUT_MAX_LEN]
+            if "status" in data:
+                data["status"] = str(data.get("status") or "В сети")[:80]
+            if "emblem" in data and str(data["emblem"]) not in PROFILE_EMBLEMS:
+                data["emblem"] = "none"
+        save_json(paths.PROFILE, data)
+
+
+def append_chat_message(fid, msg, limit=CHAT_HISTORY_LIMIT):
+    """Атомарно добавляет сообщение в чат профиля (под общей блокировкой).
+
+    Возвращает True. Используется и desktop, и mobile, где ответ гида
+    приходит из фонового потока: несколько потоков не перезапишут историю
+    друг друга при read-modify-write profile.json."""
+    fid = str(fid or "")
+    if not fid or not isinstance(msg, dict):
+        return False
+    with _PROFILE_RW_LOCK:
+        pr = load_profile()
+        chats = pr.get("chats")
+        if not isinstance(chats, dict):
+            chats = {}
+        thread = chats.get(fid)
+        if not isinstance(thread, list):
+            thread = []
+        thread.append(msg)
+        if limit and len(thread) > limit:
+            thread = thread[-int(limit):]
+        chats[fid] = thread
+        pr["chats"] = chats
+        save_profile(pr)
+    return True
 
 
 def profile_display_name(profile=None):

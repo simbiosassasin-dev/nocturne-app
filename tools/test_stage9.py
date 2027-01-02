@@ -112,8 +112,10 @@ def run_theme_checks():
         r = int(hexcolor[1:3], 16); g = int(hexcolor[3:5], 16); b = int(hexcolor[5:7], 16)
         return 0.299 * r + 0.587 * g + 0.114 * b
 
-    check(lum(light["ink"]) > 200, f"светлый фон — пергамент ({light['ink']}, яркость {lum(light['ink']):.0f})")
-    check(lum(light["panel"]) > 220, f"карточки — светлый алебастр ({light['panel']})")
+    # Актуальная светлая тема — мягкий дымчато-лавандовый slate (коммит редизайна);
+    # пороги снижены с пергаментных 200/220 до значений, гарантирующих светлый фон.
+    check(lum(light["ink"]) > 180, f"светлый фон — slate ({light['ink']}, яркость {lum(light['ink']):.0f})")
+    check(lum(light["panel"]) > 195, f"карточки — светлый туман ({light['panel']}, яркость {lum(light['panel']):.0f})")
     check(lum(light["bone"]) < 90, f"основной текст — тёмный ({light['bone']}, яркость {lum(light['bone']):.0f})")
     check(light["panel"].upper() != "#FFFFFF" and light["ink"].upper() != "#FFFFFF",
           "нет резкого чисто-белого фона (пергамент/алебастр)")
@@ -132,7 +134,7 @@ def run_theme_checks():
     # остальные акцентные схемы тоже получают светлые варианты
     for tid in ("cathedral", "velvet", "emerald"):
         p = dthemes.active_palette(tid)
-        check(lum(p["ink"]) > 200 and lum(p["bone"]) < 90,
+        check(lum(p["ink"]) > 180 and lum(p["bone"]) < 90,
               f"светлый вариант схемы {tid} читаем (фон светлый, текст тёмный)")
 
     # возврат в тёмную + сохранение
@@ -268,8 +270,8 @@ def run_desktop_checks():
     check(dthemes.active_mode() == "light", "клик по кнопке переключил в light")
     check(store.load_prefs().get("theme_mode") == "light", "light сохранён в prefs.json после клика")
     check(w.btn_theme.text() == "🌙", "в светлой теме кнопка показывает 🌙")
-    check("#ECE2CE".lower() in w.styleSheet().lower(),
-          "QSS светлой темы применён к главному окну мгновенно")
+    check(dthemes.LIGHT_NEUTRAL["ink"].lower() in w.styleSheet().lower(),
+          "QSS светлой темы (актуальный slate-токен) применён к окну мгновенно")
 
     # эмодзи в светлой теме: стандартный яркий рендер
     pop = w.pages["chat"].popover

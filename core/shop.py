@@ -16,6 +16,7 @@
 """
 import json
 import os
+import time
 import uuid
 
 from . import paths, store
@@ -121,12 +122,44 @@ def load_state():
     base.update(data)
     if not isinstance(base.get("owned"), dict):
         base["owned"] = {}
-    if not isinstance(base.get("my_votes"), list):
+
+    # Предложения: выбрасываем битые элементы (не dict / без id), сохраняем
+    # пользовательские подачи и доставляем недостающие стартовые наборы.
+    raw_props = base.get("proposals")
+    valid_props = []
+    seen_pids = set()
+    if isinstance(raw_props, list):
+        for p in raw_props:
+            if isinstance(p, dict) and p.get("id") and p["id"] not in seen_pids:
+                p.setdefault("title", "Набор")
+                p.setdefault("author", "Художник")
+                seen_pids.add(p["id"])
+                valid_props.append(p)
+    for seed in seed_proposals():
+        if seed["id"] not in seen_pids:
+            valid_props.append(seed)
+            seen_pids.add(seed["id"])
+    base["proposals"] = valid_props
+
+    # Голоса: только строковые id существующих предложений, дельты — целые.
+    raw_votes = base.get("my_votes")
+    if isinstance(raw_votes, list):
+        base["my_votes"] = [str(v) for v in raw_votes
+                            if isinstance(v, str) and v in seen_pids]
+    else:
         base["my_votes"] = []
-    if not isinstance(base.get("vote_delta"), dict):
-        base["vote_delta"] = {}
-    if not isinstance(base.get("proposals"), list) or len(base["proposals"]) < 10:
-        base["proposals"] = seed_proposals()
+    raw_delta = base.get("vote_delta")
+    clean_delta = {}
+    if isinstance(raw_delta, dict):
+        for k, v in raw_delta.items():
+            try:
+                iv = int(v)
+            except (TypeError, ValueError):
+                continue
+            if k in seen_pids and iv:
+                clean_delta[str(k)] = iv
+    base["vote_delta"] = clean_delta
+
     if not isinstance(base.get("submissions"), list):
         base["submissions"] = []
     return base
@@ -166,9 +199,15 @@ def obtain_pack(st, pack_id, now=None):
     if is_owned(st, pack_id):
         return st, {"ok": True, "already": True, "pack": pack_id}
     path = None
+    warning = ""
     if not pack.get("real_pack"):
-        # Авторский набор материализуем в реальный стикер-пак.
-        path = materialize_community_pack(pack)
+        # Авторский набор материализуем в реальный стикер-пак. Сбой рендера
+        # (нет Pillow/места/прав) не должен откатывать покупку или ронять UI:
+        # владение сохраняется, пак можно материализовать повторно позже.
+        try:
+            path = materialize_community_pack(pack)
+        except Exception as exc:  # noqa: BLE001
+            warning = f"pack_materialize_failed: {type(exc).__name__}"
     st.setdefault("owned", {})[pack_id] = {
         "ts": int(time.time()) if now is None else int(now),
         "price": int(pack.get("price") or 0),
@@ -177,7 +216,7 @@ def obtain_pack(st, pack_id, now=None):
     save_state(st)
     _refresh_sticker_registry()
     return st, {"ok": True, "pack": pack_id, "path": path,
-                "price": pack.get("price", 0)}
+                "price": pack.get("price", 0), "warning": warning}
 
 
 def _refresh_sticker_registry():
@@ -279,8 +318,9 @@ def toggle_vote(st, proposal_id):
     if len(ids) >= MAX_VOTES:
         return st, {"ok": False, "error": "limit",
                     "message": f"Можно выбрать не более {MAX_VOTES} наборов"}
-    # предложение должно существовать
-    if not any(p["id"] == proposal_id for p in st.get("proposals", [])):
+    # предложение должно существовать (защита от повреждённых элементов)
+    if not any(isinstance(p, dict) and p.get("id") == proposal_id
+               for p in st.get("proposals", [])):
         return st, {"ok": False, "error": "unknown_proposal"}
     ids.append(proposal_id)
     delta[proposal_id] = int(delta.get(proposal_id, 0)) + 1
@@ -295,6 +335,16 @@ def submit_pack(st, title, author, description="", archive_name="", glyph="★",
     author = str(author or "").strip() or "Анонимный художник"
     if len(title) < 2:
         return st, {"ok": False, "error": "title_too_short"}
+    now_ts = int(time.time())
+    # Двойной быстрый клик по «Отправить»: не плодим одинаковые подачи.
+    for sub in st.get("submissions", []):
+        if (isinstance(sub, dict) and sub.get("title") == title
+                and sub.get("author") == author
+                and now_ts - int(sub.get("ts") or 0) <= 10):
+            existing = next((p for p in st.get("proposals", [])
+                             if isinstance(p, dict) and p.get("id") == sub.get("id")),
+                            None)
+            return st, {"ok": True, "duplicate": True, "proposal": existing}
     pid = "sub_" + uuid.uuid4().hex[:10]
     proposal = {
         "id": pid, "title": title[:60], "author": author[:40],
@@ -307,7 +357,7 @@ def submit_pack(st, title, author, description="", archive_name="", glyph="★",
     st.setdefault("proposals", []).append(proposal)
     st.setdefault("submissions", []).append({
         "id": pid, "title": proposal["title"], "author": proposal["author"],
-        "archive": proposal["archive"], "ts": int(__import__("time").time()),
+        "archive": proposal["archive"], "ts": now_ts,
         "status": "moderation",
     })
     save_state(st)

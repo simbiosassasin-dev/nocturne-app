@@ -2352,12 +2352,53 @@ class NocturneApp:
 
     # --- Этап 10: мобильный пикер стикеров Hollow Smile и эмодзи ---
 
+    # Канонические подписи фирменных паков; остальные (магазин/сообщество)
+    # подхватываются из assets_registry автоматически.
+    STICKER_TAB_LABELS = {
+        "hollow_smile_solo": "Соло",
+        "hollow_smile_duo": "Дуэт",
+        "smile_play": "Smile Play",
+    }
+    STICKER_TAB_ORDER = ("hollow_smile_solo", "hollow_smile_duo", "smile_play")
+
+    def _sticker_tabs(self):
+        """[(pack_id, подпись)] для всех установленных паков + «Эмодзи».
+
+        Купленные в Магазине паки материализуются в <home>/assets/stickers и
+        после сброса кэша реестра видны здесь без перезапуска приложения.
+        """
+        tabs = []
+        seen = set()
+        packs = []
+        try:
+            packs = ar.load_packs() or []
+        except Exception:
+            packs = []
+        by_id = {p.get("id"): p for p in packs if p.get("id")}
+        for pid in self.STICKER_TAB_ORDER:
+            if pid in by_id:
+                tabs.append((pid, self.STICKER_TAB_LABELS.get(pid, pid)))
+                seen.add(pid)
+        for p in packs:
+            pid = p.get("id")
+            if not pid or pid in seen:
+                continue
+            name = str(p.get("name") or pid)
+            tabs.append((pid, name[:16]))
+            seen.add(pid)
+        if not tabs:
+            # реестр недоступен — сохраняем базовую навигацию
+            tabs = [(pid, self.STICKER_TAB_LABELS[pid])
+                    for pid in self.STICKER_TAB_ORDER]
+        tabs.append(("emoji", "Эмодзи"))
+        return tabs
+
     def _open_sticker_picker(self, target, e=None):
         self.sticker_picker_target = str(target or "feed")
-        if self.sticker_picker_tab not in ("hollow_smile_solo",
-                                          "hollow_smile_duo", "smile_play",
-                                          "emoji"):
-            self.sticker_picker_tab = "hollow_smile_solo"
+        valid = {tid for tid, _lbl in self._sticker_tabs()}
+        if self.sticker_picker_tab not in valid:
+            self.sticker_picker_tab = "hollow_smile_solo" \
+                if "hollow_smile_solo" in valid else next(iter(valid), "emoji")
         self._safe_redraw()
 
     def _close_sticker_picker(self, e=None):
@@ -2386,13 +2427,13 @@ class NocturneApp:
         self._safe_redraw()
 
     def _sticker_picker_panel(self):
-        """Нижняя мобильная панель выбора: два пака Hollow Smile + эмодзи."""
+        """Нижняя мобильная панель выбора: все установленные паки + эмодзи."""
         t = self._colors()
         tab = self.sticker_picker_tab or "hollow_smile_solo"
-        tab_defs = [("hollow_smile_solo", "Соло"),
-                    ("hollow_smile_duo", "Дуэт"),
-                    ("smile_play", "Smile Play"),
-                    ("emoji", "Эмодзи")]
+        tab_defs = self._sticker_tabs()
+        if tab not in {tid for tid, _l in tab_defs}:
+            tab = tab_defs[0][0]
+            self.sticker_picker_tab = tab
         tabs = []
         for tid, lbl in tab_defs:
             on = tab == tid
@@ -2433,7 +2474,7 @@ class NocturneApp:
             grid = ft.Row(cells, wrap=True, spacing=6, run_spacing=6)
         return self._card(ft.Column([
             ft.Row([
-                ft.Text("Стикеры Hollow Smile", size=13, weight=ft.FontWeight.W_700,
+                ft.Text("Стикеры Nocturne", size=13, weight=ft.FontWeight.W_700,
                         color=t["gold"], expand=True),
                 self._icon_btn(ft.Icons.CLOSE, self._close_sticker_picker,
                                size=32, icon_size=16),
@@ -3087,13 +3128,20 @@ class NocturneApp:
         self.mobile_chat_draft = str(getattr(e.control, "value", "") or "")
 
     def _mobile_append_msg(self, fid, msg):
-        pr = store.load_profile()
-        chats = pr.setdefault("chats", {})
-        arr = chats.setdefault(fid, [])
-        arr.append(msg)
-        if len(arr) > 200:
-            chats[fid] = arr[-200:]
-        store.save_profile(pr)
+        # Атомарный append под блокировкой: ответы гида приходят из потоков.
+        try:
+            store.append_chat_message(fid, msg, limit=200)
+        except Exception:
+            # последний рубеж: никогда не роняем чат из-за записи истории
+            try:
+                pr = store.load_profile()
+                chats = pr.setdefault("chats", {})
+                arr = chats.setdefault(fid, [])
+                arr.append(msg)
+                chats[fid] = arr[-200:]
+                store.save_profile(pr)
+            except Exception:
+                pass
 
     def _mobile_send_chat(self, e=None):
         fid = getattr(self, "mobile_chat_fid", None)
@@ -3405,7 +3453,12 @@ class NocturneApp:
                 st, code, message="Хочу добавить тебя в друзья Nocturne",
                 avatar=avatar, frame=frame)
             friends_mod.save_state(st)
+            duplicate = bool(env.get("_recent_duplicate"))
             self.friend_code_draft = ""
+            if duplicate:
+                self.toast("Заявка уже отправляется — дождитесь ответа")
+                self.request_redraw(force=True)
+                return
             self.toast("Заявка создана — отправляю…")
 
             def deliver():
@@ -3416,15 +3469,18 @@ class NocturneApp:
                 for base in addrs:
                     try:
                         sync_mod.deliver_friend_request(base, env, timeout=6)
-                        self.toast("✓ Заявка в друзья доставлена!")
+                        self._toast_bg("✓ Заявка в друзья доставлена!")
                         return
                     except Exception:
                         continue
-                self.toast("✗ Не удалось доставить заявку — проверьте интернет")
+                self._toast_bg("✗ Не удалось доставить заявку — проверьте интернет")
 
             import threading
             threading.Thread(target=deliver, daemon=True).start()
             self.request_redraw(force=True)
+        except ValueError as exc:
+            # ожидаемые бизнес-отказы (свой код, неверные данные)
+            self.toast(str(exc)[:120])
         except Exception as exc:
             self.toast("Не удалось создать заявку: " + str(exc)[:80])
 
@@ -3438,11 +3494,15 @@ class NocturneApp:
             self.toast(f"Поиск {short_id}…")
             import threading
             def lookup_and_send():
-                found = sync_mod.lookup_friend_by_short_id(short_id)
+                try:
+                    found = sync_mod.lookup_friend_by_short_id(short_id)
+                except Exception:
+                    found = None
                 if not found or not found.get("code"):
-                    self.toast(f"{short_id} не найден в сети — используйте длинный код")
+                    self._toast_bg(f"{short_id} не найден в сети — используйте длинный код")
                     return
-                self._friend_submit_invite(found["code"])
+                # возврат в UI-поток: submit трогает контролы и запускает доставку
+                self._ui_call(self._friend_submit_invite, found["code"])
             threading.Thread(target=lookup_and_send, daemon=True).start()
             return
         self._friend_submit_invite(raw)
@@ -3463,6 +3523,31 @@ class NocturneApp:
             friends_mod.reject_request(st, rid)
             friends_mod.save_state(st)
             self.toast("Заявка отклонена")
+        except Exception:
+            pass
+        self.request_redraw(force=True)
+
+    def _friend_block(self, rid, e=None):
+        try:
+            st = friends_mod.load_state()
+            req = (st.get("requests") or {}).get(rid) or {}
+            node = str(req.get("from_node") or "")
+            if not node:
+                self.toast("Не удалось определить пользователя")
+                return
+            friends_mod.block_node(st, node)
+            friends_mod.save_state(st)
+            self.toast("Пользователь заблокирован: его заявки и сообщения отклоняются")
+        except Exception as exc:
+            self.toast("Ошибка блокировки: " + str(exc)[:80])
+        self.request_redraw(force=True)
+
+    def _friend_unblock(self, node, e=None):
+        try:
+            st = friends_mod.load_state()
+            friends_mod.unblock_node(st, node)
+            friends_mod.save_state(st)
+            self.toast("Пользователь разблокирован")
         except Exception:
             pass
         self.request_redraw(force=True)
@@ -3547,13 +3632,28 @@ class NocturneApp:
                                   tone="gold", height=30, text_size=10, radius=8),
                         self._btn("Отклонить", lambda e, x=rid: self._friend_reject(x),
                                   tone="plain", height=30, text_size=10, radius=8),
-                    ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        self._icon_btn(ft.Icons.BLOCK,
+                                       lambda e, x=rid: self._friend_block(x),
+                                       size=30, icon_size=15, tooltip="Заблокировать"),
+                    ], spacing=5, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                     padding=8, border_radius=10,
                     bgcolor=hexrgba(t["panel2"], 0.5),
                     border=ft.Border.all(1, hexrgba(t["gold"], 0.16)),
                 ))
         else:
             blocks.append(self._muted("Входящих заявок пока нет", size=10))
+        blocked = list(st.get("blocks") or []) if isinstance(st, dict) else []
+        if blocked:
+            blocks.append(ft.Text(f"Заблокировано ({len(blocked)})", size=11,
+                                  weight=ft.FontWeight.W_700, color=t["blood"]))
+            for node in blocked[:10]:
+                blocks.append(ft.Row([
+                    ft.Text("🚫 " + str(node)[:24], size=10, color=t["ash"], expand=True,
+                            max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                    self._btn("Разблокировать",
+                              lambda e, x=node: self._friend_unblock(x),
+                              tone="plain", height=28, text_size=9, radius=8),
+                ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER))
         return ft.Container(content=ft.Column(blocks, spacing=8), padding=2)
 
     def _card_music(self):
@@ -5860,7 +5960,29 @@ class NocturneApp:
         try:
             self.page.run_task(self._async_toast, str(text))
         except Exception:
-            pass
+            try:
+                self.toast(text)
+            except Exception:
+                pass
+
+    def _ui_call(self, fn, *args):
+        """Выполнить синхронный UI-код в главном потоке Flet.
+
+        Сетевые worker-потоки не должны напрямую трогать контролы/page:
+        планируем корутину в событийном цикле; если цикл недоступен (тесты),
+        выполняем сразу как обычный вызов."""
+        async def _runner():
+            try:
+                fn(*args)
+            except Exception:
+                pass
+        try:
+            self.page.run_task(_runner)
+        except Exception:
+            try:
+                fn(*args)
+            except Exception:
+                pass
 
     def _start_sync_client(self):
         cfg = sync_mod.load_config()

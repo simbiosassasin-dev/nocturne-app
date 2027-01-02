@@ -694,8 +694,15 @@ class FriendsHubDialog(QDialog):
             env = friends_mod.create_outgoing_request(
                 st, code, message="Хочу добавить тебя в друзья Nocturne")
             friends_mod.save_state(st)
+            if env.get("_recent_duplicate"):
+                self.status_lbl.setText("Заявка уже отправляется — дождитесь ответа")
+                return
             self.code_input.clear()
             self.status_lbl.setText("Заявка создана, отправляю…")
+        except ValueError as exc:
+            # ожидаемые бизнес-отказы (свой код и т.п.)
+            self.status_lbl.setText(str(exc)[:120])
+            return
         except Exception as exc:
             self.status_lbl.setText("Ошибка: " + str(exc)[:100])
             return
@@ -732,10 +739,10 @@ class FriendsHubDialog(QDialog):
             def lookup_and_send():
                 found = sync_mod.lookup_friend_by_short_id(short_id)
                 if not found or not found.get("code"):
-                    QTimer.singleShot(0, lambda: self.status_lbl.setText(
+                    QTimer.singleShot(0, self, lambda: self.status_lbl.setText(
                         f"Пользователь {short_id} не найден в Wi-Fi (проверьте, что оба в одной сети)"))
                     return
-                QTimer.singleShot(0, lambda c=found["code"]: self._submit_invite_code(c))
+                QTimer.singleShot(0, self, lambda c=found["code"]: self._submit_invite_code(c))
             threading.Thread(target=lookup_and_send, daemon=True).start()
             return
         self._submit_invite_code(raw)
@@ -828,6 +835,7 @@ class FriendsHubDialog(QDialog):
 
     def refresh_requests(self):
         self._clear_layout(self.requests_box)
+        st = {}
         try:
             st = friends_mod.load_state()
             reqs = friends_mod.list_requests(st, "in", "pending")
@@ -835,8 +843,6 @@ class FriendsHubDialog(QDialog):
             reqs = []
         if not reqs:
             self.requests_box.addWidget(label("Входящих заявок пока нет", "muted", True))
-            self.requests_box.addStretch(1)
-            return
         for r in reqs[:30]:
             rid = r["request_id"]
             row = QFrame()
@@ -854,9 +860,33 @@ class FriendsHubDialog(QDialog):
             b_no = QPushButton("Отклонить")
             b_no.setObjectName("chip")
             b_no.clicked.connect(lambda _=False, x=rid: self._reject(x))
+            b_block = QPushButton("🚫")
+            b_block.setObjectName("chip")
+            b_block.setFixedWidth(34)
+            b_block.setToolTip("Заблокировать (заявки этого пользователя будут отклоняться)")
+            b_block.clicked.connect(lambda _=False, x=rid: self._block(x))
             h.addWidget(b_ok)
             h.addWidget(b_no)
+            h.addWidget(b_block)
             self.requests_box.addWidget(row)
+        # Заблокированные узлы: компактный список с возможностью разблокировать.
+        try:
+            blocked = friends_mod.list_blocks(st)
+        except Exception:
+            blocked = []
+        if blocked:
+            self.requests_box.addWidget(label(f"ЗАБЛОКИРОВАНО · {len(blocked)}", "gold"))
+            for node in blocked[:20]:
+                brow = QFrame()
+                bh = QHBoxLayout(brow)
+                bh.setContentsMargins(8, 4, 8, 4)
+                bh.addWidget(label("🚫 " + str(node)[:48], "muted"))
+                bh.addStretch(1)
+                b_un = QPushButton("Разблокировать")
+                b_un.setObjectName("chip")
+                b_un.clicked.connect(lambda _=False, x=node: self._unblock(x))
+                bh.addWidget(b_un)
+                self.requests_box.addWidget(brow)
         self.requests_box.addStretch(1)
 
     def _accept(self, rid):
@@ -871,6 +901,23 @@ class FriendsHubDialog(QDialog):
         friends_mod.reject_request(st, rid)
         friends_mod.save_state(st)
         self.refresh_requests()
+
+    def _block(self, rid):
+        st = friends_mod.load_state()
+        req = (st.get("requests") or {}).get(rid) or {}
+        node = str(req.get("from_node") or "")
+        if node:
+            friends_mod.block_node(st, node)
+            friends_mod.save_state(st)
+            self.status_lbl.setText("Пользователь заблокирован")
+        self.refresh_requests()
+
+    def _unblock(self, node):
+        st = friends_mod.load_state()
+        friends_mod.unblock_node(st, node)
+        friends_mod.save_state(st)
+        self.refresh_requests()
+        self.status_lbl.setText("Пользователь разблокирован")
 
 
 class ProfilePage(BasePage):
@@ -1341,12 +1388,17 @@ class ProfilePage(BasePage):
         last = str(self.profile.get("last_name") or "").strip()
         full = (first + " " + last).strip()
         nick = str(self.profile.get("nick") or "").strip()
-        if nick and nick != "Мой профиль":
+        # Legacy-заглушки старой карточки и служебное «Мой профиль» не должны
+        # протекать в подпись @nick (иначе после ввода Имени видно
+        # «Иван Петров · @Избранное», а до ввода — «@Избранное» вместо подсказки).
+        if nick in ("Избранное", "Избранное / Я", "Мой профиль"):
+            nick = ""
+        if nick:
             sub = f"@{nick}" if (not full or full == nick) else f"{full} · @{nick}"
         else:
             sub = full or "Имя и фамилия не заданы"
         self.full_name.setText(sub)
-        self.full_name.setObjectName("title" if (full or (nick and nick != "Мой профиль")) else "muted")
+        self.full_name.setObjectName("title" if (full or nick) else "muted")
         self.full_name.style().unpolish(self.full_name)
         self.full_name.style().polish(self.full_name)
         # Крупный заголовок: Имя/Фамилия → ник → «Мой профиль»

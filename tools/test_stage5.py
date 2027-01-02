@@ -86,11 +86,17 @@ def main():
         panel_w = b.width()
         win_w = w.width()
         print(f"   sizes={sizes}, panel={panel_w}, win={win_w}")
+        # После развития профиля (HUB, статус, плотные карточки) рабочая
+        # область сплиттера = окно минус левая навигация; проверяем долю
+        # именно сплиттера, а не всего окна. Панель обязана открываться
+        # комфортной ширины (не зажиматься в minimumWidth=320).
+        split_w = max(1, w.right_splitter.width())
         check(panel_w >= 600, f"ширина панели ≥ 600 px ({panel_w})")
-        check(0.45 * win_w <= panel_w <= 0.55 * win_w,
-              f"панель ~45–50% ширины окна ({panel_w} ≈ {0.48 * win_w:.0f})")
-        check(w.center.width() >= 360,
-              f"центральная область не сжата ниже минимума ({w.center.width()})")
+        check(0.40 * split_w <= panel_w <= 0.62 * split_w,
+              f"панель ~половины рабочей области сплиттера "
+              f"({panel_w} ≈ {panel_w / split_w:.0%} от {split_w})")
+        check(w.center.width() >= 560,
+              f"центральная область сохраняет читаемую ширину ({w.center.width()})")
         check(abs(sizes[0] - w.center.width()) <= 2
               and abs(sizes[1] - panel_w) <= 2,
               "sizes сплиттера соответствуют колонкам")
@@ -115,19 +121,20 @@ def main():
 
     def s6_zoom():
         b = w.services._browser
-        check(abs(b._zoom - 0.8) < 0.001, f"масштаб по умолчанию 0.8 ({b._zoom})")
-        check(b.zoom_lbl.text() == "80%", f"подпись масштаба в шапке ({b.zoom_lbl.text()})")
+        # Актуальный дефолт — 0.65 (десктопный vk.ru влезает целиком).
+        check(abs(b._zoom - 0.65) < 0.001, f"масштаб по умолчанию 0.65 ({b._zoom})")
+        check(b.zoom_lbl.text() == "65%", f"подпись масштаба в шапке ({b.zoom_lbl.text()})")
         view = b.current_view()
         if view is not None:
-            check(abs(view.zoomFactor() - 0.8) < 0.01,
+            check(abs(view.zoomFactor() - 0.65) < 0.01,
                   f"zoomFactor страницы применён ({view.zoomFactor()})")
         QTest.mouseClick(b.btn_zoom_in, Qt.LeftButton)
         QTimer.singleShot(250, s7_zoom_in)
 
     def s7_zoom_in():
         b = w.services._browser
-        check(abs(b._zoom - 0.9) < 0.001 and b.zoom_lbl.text() == "90%",
-              f"кнопка «+»: масштаб 0.9 ({b._zoom}, {b.zoom_lbl.text()})")
+        check(abs(b._zoom - 0.75) < 0.001 and b.zoom_lbl.text() == "75%",
+              f"кнопка «+»: масштаб 0.75 ({b._zoom}, {b.zoom_lbl.text()})")
         QTest.mouseClick(b.zoom_lbl, Qt.LeftButton)     # сброс к 100%
         QTest.mouseClick(b.btn_zoom_out, Qt.LeftButton)
         QTimer.singleShot(250, s8_zoom_reset)

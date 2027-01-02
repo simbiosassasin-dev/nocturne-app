@@ -16,7 +16,8 @@ from PySide6.QtGui import (QColor, QIcon, QKeySequence, QLinearGradient, QPainte
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
-    QSlider, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
+    QSlider, QSizePolicy, QSplitter, QStackedLayout, QStackedWidget,
+    QVBoxLayout, QWidget,
 )
 
 from core import (updater, friends as friends_mod, assets_registry, feed, hub, paths, player, seasons, store,
@@ -223,6 +224,53 @@ class FriendInviteToast(QFrame):
         self.adjustSize()
 
 
+class CompressibleHeader(QFrame):
+    """Шапка центра, которую можно сжать по ширине ниже минимума её layout.
+
+    В шапке живут HUB-слоты, статус синхронизации и кнопки; их суммарный
+    minimumSizeHint (~760–1070 px) не должен блокировать QSplitter панели
+    сервисов. По ширине родительского layout шапка может сжиматься (контент
+    адаптируется через ``_adapt_hub_titles``), по высоте — сохраняет
+    естественный минимум."""
+
+    def minimumSizeHint(self):
+        base = super().minimumSizeHint()
+        return QSize(0, max(34, base.height()))
+
+    def minimumSize(self):
+        return QSize(0, super().minimumSize().height())
+
+
+class CurrentPageStack(QStackedWidget):
+    """Стек страниц, минимальный размер которого определяет только текущая.
+
+    Базовый QStackedWidget сообщает максимум минимальных размеров всех
+    страниц сразу: одна широкая страница (например, «Плейлисты» с её
+    таблицами) не даёт сжать текущий «Профиль» при открытой панели сервисов,
+    и QSplitter зажимает панель до минимума 320 px. Здесь минимум и
+    подсказка размера берутся у активной страницы."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        try:
+            self.layout().setStackingMode(QStackedLayout.StackOne)
+        except Exception:
+            pass
+        self.currentChanged.connect(lambda _i: self.updateGeometry())
+
+    def minimumSizeHint(self):
+        w = self.currentWidget()
+        if w is not None and w.minimumSizeHint().isValid():
+            return w.minimumSizeHint()
+        return super().minimumSizeHint()
+
+    def sizeHint(self):
+        w = self.currentWidget()
+        if w is not None and w.sizeHint().isValid():
+            return w.sizeHint()
+        return super().sizeHint()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -305,7 +353,7 @@ class MainWindow(QMainWindow):
         right = QVBoxLayout(self.center)
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
-        self.header = QFrame()
+        self.header = CompressibleHeader()
         self.header.setObjectName("header")
         hl = QHBoxLayout(self.header)
         hl.setContentsMargins(20, 12, 20, 12)
@@ -334,7 +382,7 @@ class MainWindow(QMainWindow):
         hl.addWidget(self.btn_theme)
         right.addWidget(self.header)
 
-        self.stack = QStackedWidget()
+        self.stack = CurrentPageStack()
         right.addWidget(self.stack, 1)
 
         self.playerbar = QFrame()
@@ -431,6 +479,9 @@ class MainWindow(QMainWindow):
         self.right_splitter.addWidget(self.center)
         self.right_splitter.setStretchFactor(0, 1)
         self.center.setMinimumWidth(0)
+        # при ручном перетаскивании разделителя HubBar тоже должен сжиматься
+        self.right_splitter.splitterMoved.connect(
+            lambda _pos, _idx: QTimer.singleShot(0, self._adapt_hub_titles))
         main.addWidget(self.right_splitter, 1)
 
         # --- Экраны ---
@@ -608,9 +659,14 @@ class MainWindow(QMainWindow):
             return
         if not browser.isVisible():
             browser.show()
+        # Шапка и стек не держат минимальную ширину (CompressibleHeader /
+        # CurrentPageStack), поэтому сплиттер сразу получает целевые размеры.
         self._apply_service_panel_size()
         QTimer.singleShot(0, self._apply_service_panel_size)
-        QTimer.singleShot(50, self._apply_service_panel_size)
+        QTimer.singleShot(60, self._apply_service_panel_size)
+        QTimer.singleShot(120, self._adapt_hub_titles)
+        QTimer.singleShot(180, self._apply_service_panel_size)
+        QTimer.singleShot(280, self._adapt_hub_titles)
         browser.raise_()
 
     def hide_service_panel(self):
@@ -623,6 +679,7 @@ class MainWindow(QMainWindow):
         page = self.pages.get("profile")
         if page:
             page.set_friends_visible(True)
+        QTimer.singleShot(0, self._adapt_hub_titles)
 
     # --- HUB быстрого запуска ---
 
@@ -673,14 +730,25 @@ class MainWindow(QMainWindow):
         if fpage is not None and hasattr(fpage, "adapt_to_width"):
             fpage.adapt_to_width(self.width())
 
+    # Пороги адаптации шапки (ширина header в px): ниже — скрываем статус
+    # синхронизации и подписи HUB-слотов, чтобы шапка не держала минимальную
+    # ширину и сплиттер сервисной панели мог расширить панель.
+    HEADER_SYNC_LIMIT = 820
+
     def _adapt_hub_titles(self):
         if not hasattr(self, "hub_bar") or not hasattr(self, "header"):
             return
+        width = self.header.width()
+        # статус синхронизации — вторичный текст: на узкой шапке скрываем
+        # первым (его minimumSizeHint ~175 px иначе не даёт сжать центр)
+        show_sync = width >= self.HEADER_SYNC_LIMIT
+        if hasattr(self, "sync_dot") and self.sync_dot.isVisible() != show_sync:
+            self.sync_dot.setVisible(show_sync)
         # естественная ширина заголовка (label растягивается на всё свободное)
         fm = self.section_title.fontMetrics()
         title_w = fm.horizontalAdvance(self.section_title.text())
-        avail = (self.header.width() - title_w
-                 - self.sync_dot.width() - 60)
+        sync_w = self.sync_dot.width() if show_sync else 0
+        avail = width - title_w - sync_w - 60
         # слоту с подписью нужно ~112 px, иконке-режиму — 46 px
         self.hub_bar.set_show_titles(avail >= 5 * 112 + 26)
 
@@ -1188,7 +1256,7 @@ class MainWindow(QMainWindow):
             uid = updater.release_uid(latest)
             if not uid or uid == str(store.load_prefs().get("last_notified_release") or ""):
                 return
-            QTimer.singleShot(0, lambda rel=latest, rid=uid: self._prompt_update_dialog(rel, rid))
+            QTimer.singleShot(0, self, lambda rel=latest, rid=uid: self._prompt_update_dialog(rel, rid))
 
         threading.Thread(target=_work, daemon=True).start()
 
@@ -1225,7 +1293,7 @@ class MainWindow(QMainWindow):
 
         def _prog(done, total):
             pct = f"{int(done * 100 / total)}%" if total > 0 else f"{done // (1024 * 1024)} МБ"
-            QTimer.singleShot(0, lambda p=pct: self.toast(f"⬇ Загрузка обновления: {p}"))
+            QTimer.singleShot(0, self, lambda p=pct: self.toast(f"⬇ Загрузка обновления: {p}"))
 
         def _dl():
             try:
@@ -1240,11 +1308,11 @@ class MainWindow(QMainWindow):
                     return
                 if launched:
                     self.toast("Установщик запущен — перезапускаем Nocturne…")
-                    QTimer.singleShot(1200, lambda: QApplication.instance().quit())
+                    QTimer.singleShot(1200, self, lambda: QApplication.instance().quit())
                 else:
                     self.toast(f"Обновление скачано: {path}")
 
-            QTimer.singleShot(0, _finish)
+            QTimer.singleShot(0, self, _finish)
 
         threading.Thread(target=_dl, daemon=True).start()
 

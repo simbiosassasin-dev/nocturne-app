@@ -524,17 +524,8 @@ class ChatPage(BasePage):
         self.render()
 
     def _append(self, fid, msg):
-        pr = store.load_profile()
-        chats = pr.get("chats")
-        if not isinstance(chats, dict):
-            chats = {}
-        thread = chats.get(fid)
-        if not isinstance(thread, list):
-            thread = []
-        thread.append(msg)
-        chats[fid] = thread
-        pr["chats"] = chats
-        store.save_profile(pr)
+        # Атомарная запись истории (общий lock store защищает от гонок).
+        store.append_chat_message(fid, msg)
         if self.fid == fid:
             self.render()
 
@@ -554,7 +545,7 @@ class ChatPage(BasePage):
             "sticker": None,
         })
         if self.fid == "guide":
-            QTimer.singleShot(250, lambda t=text: self._guide_reply(t))
+            QTimer.singleShot(250, self, lambda t=text: self._guide_reply(t))
 
     def send_sticker(self, pack, sid):
         """Отправка стикера (из поповера) в текущий диалог."""
@@ -641,8 +632,8 @@ class ChatPage(BasePage):
     def _scroll_to_bottom(self):
         bar = self.thread_scroll.verticalScrollBar()
         bar.setValue(bar.maximum())
-        QTimer.singleShot(35, lambda: bar.setValue(bar.maximum()))
-        QTimer.singleShot(150, lambda: bar.setValue(bar.maximum()))
+        QTimer.singleShot(35, self, lambda: bar.setValue(bar.maximum()))
+        QTimer.singleShot(150, self, lambda: bar.setValue(bar.maximum()))
 
     def render(self):
         if not getattr(self, "_range_hooked", False):

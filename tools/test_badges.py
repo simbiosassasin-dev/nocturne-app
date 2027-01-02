@@ -53,11 +53,11 @@ def main():
 
     print("\n=== 2. подпись, node-привязка и защита profile.json ===")
     node = "nodeAlice"
-    unsigned = [{"id": "youtube", "url": "https://yt/@a"}, "tiktok"]
+    unsigned = [{"id": "youtube", "url": "https://youtube.com/@a"}, "tiktok"]
     check(badges.filter_valid_badges(unsigned, node) == [],
           "неподписанные бейджи отклоняются фильтром")
 
-    good = badges.sign_badge("youtube", "https://yt/@a", node_id=node)
+    good = badges.sign_badge("youtube", "https://youtube.com/@a", node_id=node)
     check(badges.verify_badge(good, node), "подписанный бейдж валиден для своего node")
     check(not badges.verify_badge(good, "nodeEve"), "чужой node отклоняется (привязка)")
     tampered = dict(good, url="https://evil")
@@ -177,7 +177,12 @@ def main():
     print("\n=== 6. телефонный ряд ===")
     import flet as ft
     from phone import ui as fui
-    sample = [badges.sign_badge(x, f"https://{x}.example", node_id=node)
+    sample_urls = {
+        "youtube": "https://youtube.com/@demo",
+        "tiktok": "https://www.tiktok.com/@demo",
+        "musician": "https://open.spotify.com/artist/demo",
+    }
+    sample = [badges.sign_badge(x, sample_urls[x], node_id=node)
               for x in badges.BADGE_ORDER]
     row = fui.NocturneApp._badge_row(object(), badges=sample, size=20)
     check(isinstance(row, ft.Row) and len(row.controls) == 3, "ряд из 3 бейджей")

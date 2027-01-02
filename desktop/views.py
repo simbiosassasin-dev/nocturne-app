@@ -1393,7 +1393,7 @@ class SettingsPage(BasePage):
                 self.btn_upd_install.setEnabled(True)
                 self.upd_status.setText(f"Найдено сборок: {len(rels)}. Выбери актуальную для обновления или прошлую для отката.")
 
-            QTimer.singleShot(0, _apply)
+            QTimer.singleShot(0, self, _apply)
 
         threading.Thread(target=_work, daemon=True).start()
 
@@ -1408,7 +1408,7 @@ class SettingsPage(BasePage):
 
         def _prog(done, total):
             pct = f"{int(done * 100 / total)}%" if total > 0 else f"{done // (1024 * 1024)} МБ"
-            QTimer.singleShot(0, lambda: self.upd_status.setText(f"Скачивание {item.get('asset_name')}: {pct}"))
+            QTimer.singleShot(0, self, lambda p=pct, n=item.get('asset_name'): self.upd_status.setText(f"Скачивание {n}: {p}"))
 
         def _work():
             try:
@@ -1425,11 +1425,11 @@ class SettingsPage(BasePage):
                     return
                 if launched:
                     self.upd_status.setText(f"Установщик запущен ({path}). Закрываем Nocturne для обновления…")
-                    QTimer.singleShot(1200, lambda: QApplication.instance().quit())
+                    QTimer.singleShot(1200, self, lambda: QApplication.instance().quit())
                 else:
                     self.upd_status.setText(f"Файл скачан: {path}")
 
-            QTimer.singleShot(0, _done)
+            QTimer.singleShot(0, self, _done)
 
         threading.Thread(target=_work, daemon=True).start()
 

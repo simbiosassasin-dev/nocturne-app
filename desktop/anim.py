@@ -63,7 +63,7 @@ def fade_in(widget, duration=_DURATION):
         pass
     # Страховка: stop() не эмитит finished — доводим эффект вручную,
     # если анимацию не заменили новой.
-    QTimer.singleShot(int(duration) + 40,
+    QTimer.singleShot(int(duration) + 40, widget,
                       lambda w=widget, e=eff, a=anim: _fallback_in(w, e, a))
     anim.start()
     return anim
@@ -114,7 +114,7 @@ def fade_out(widget, duration=_DURATION, on_done=None):
         pass
     # stop() не эмитит finished: если анимацию не заменили новой —
     # доводим скрытие вручную, чтобы виджет не остался полупрозрачным.
-    QTimer.singleShot(int(duration) + 40,
+    QTimer.singleShot(int(duration) + 40, widget,
                       lambda: _fallback_out(widget, eff, anim, _done))
     anim.start()
     return anim

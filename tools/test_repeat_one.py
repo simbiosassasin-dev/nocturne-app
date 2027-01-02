@@ -238,7 +238,7 @@ def run_desktop_wiring_check():
     check("self.btn_repeat = QPushButton" in src, "в плеербаре создаётся btn_repeat")
     check("cycle_repeat_play" in src and "player.cycle_repeat()" in src,
           "кнопка подключена к cycle_repeat_play → player.cycle_repeat")
-    check("REPEAT_ONE" in src and "🔂" in src, "для one используется значок 🔂")
+    check("REPEAT_ONE" in src and "↻1" in src, "для one используется индикатор «↻1»")
     check(src.count("player.playindex(idx)") >= 1,
           "десктопный авто-переход повторяет текущий трек при repeat_one")
     check("player.playindex(0)" in src, "десктопный авто-переход поддерживает repeat_all")

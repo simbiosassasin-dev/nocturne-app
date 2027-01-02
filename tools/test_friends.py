@@ -100,7 +100,7 @@ def run_phone_ui_checks():
     card = app._card_friends()
     texts = " ".join(str(x.value) for x in _walk(card)
                      if isinstance(x, ft.Text) and x.value)
-    for needle in ("Мой код", "Отправить заявку", "Принять", "Отклонить"):
+    for needle in ("Полный код приглашения", "Отправить заявку", "Принять", "Отклонить"):
         check(needle in texts, f"в хабе друзей есть «{needle}»")
     # контакты карточки включают принятых store-друзей
     from phone import profile_cards
@@ -262,7 +262,11 @@ def main():
         http_code, _, _ = friends.create_invite(ledger, name="Хост")
         friends.save_state(ledger)
         E = friends.default_state()
-        http_env = friends.create_outgoing_request(E, http_code, message="через HTTP")
+        # В HTTP-сценарии отправитель и сервер нарочно используют одну
+        # глобальную личность (один NOCTURNE_HOME), поэтому разрешаем self
+        # на уровне протокольной симуляции; в UI/core по умолчанию — отказ.
+        http_env = friends.create_outgoing_request(
+            E, http_code, message="через HTTP", allow_self=True)
         resp = sync_mod.deliver_friend_request(base, http_env, timeout=8)
         check(resp.get("ok"), f"HTTP-заявка доставлена и принята ({resp.get('error')})")
         after = friends.load_state()

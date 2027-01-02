@@ -3,8 +3,14 @@ import json
 import random
 import re
 import socket
+import time
 import urllib.parse
 import urllib.request
+
+# Кэш результата проверки связи, чтобы каждое сообщение не инициировало
+# до трёх socket-подключений подряд на медленной/фильтруемой сети.
+_ONLINE_CACHE = {"ts": 0.0, "value": False}
+_ONLINE_TTL = 10.0
 
 OFFLINE_STICKERS = [
     ("hollow_smile_solo", "01_privet"),
@@ -42,14 +48,21 @@ def _http_json(url, timeout=4.5):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8", "ignore"))
 
-def _check_online(timeout=1.8):
+def _check_online(timeout=1.2, use_cache=True):
+    now = time.time()
+    if use_cache and now - float(_ONLINE_CACHE.get("ts") or 0.0) < _ONLINE_TTL:
+        return bool(_ONLINE_CACHE.get("value"))
+    ok = False
     for host, port in (("77.88.8.8", 53), ("1.1.1.1", 53), ("8.8.8.8", 53)):
         try:
             with socket.create_connection((host, port), timeout=timeout):
-                return True
+                ok = True
+                break
         except Exception:
             continue
-    return False
+    _ONLINE_CACHE["ts"] = now
+    _ONLINE_CACHE["value"] = ok
+    return ok
 
 def _clean_query(text):
     q = str(text or "").strip()

@@ -117,8 +117,12 @@ def main():
     print("\n=== 4. подача авторского набора ===")
     before = len(shop.list_proposals(st))
     st, r = shop.submit_pack(st, "Мой набор", "Художник", "описание")
-    check(r.get("ok"), "набор принят")
+    check(r.get("ok") and not r.get("duplicate"), "набор принят")
     check(len(shop.list_proposals(st)) == before + 1, "набор добавлен в пул Мастерской")
+    # двойной быстрый клик по «Отправить» не плодит дубликаты
+    st, rd = shop.submit_pack(st, "Мой набор", "Художник", "описание")
+    check(rd.get("duplicate") and len(shop.list_proposals(st)) == before + 1,
+          "повторная подача того же пака за 10 с дедуплицируется")
     st, r = shop.submit_pack(st, "x", "a")
     check(not r.get("ok") and r.get("error") == "title_too_short", "короткое название отклонено")
 
@@ -161,6 +165,49 @@ def main():
     phone._shop_submit()
     check(any(p["title"] == "Телефонный пак" for p in shop.load_state()["proposals"]),
           "phone: подача набора")
+
+    print("\n=== 7. частично повреждённый shop.json ===")
+    import json as _json
+    corrupt_home = "/tmp/opencode/nocturne_shop_corrupt"
+    shutil.rmtree(corrupt_home, ignore_errors=True)
+    os.makedirs(corrupt_home, exist_ok=True)
+    os.environ["NOCTURNE_HOME"] = corrupt_home
+    corrupt = {
+        "owned": "я-сломан",
+        "my_votes": ["w1", "ghost", 123],
+        "vote_delta": {"w1": "3", "ghost": "x", "w2": 2},
+        "proposals": [
+            "мусорная строка",
+            {"id": "w1", "title": "Уцелевший seed"},
+            {"no_id": True},
+            {"id": "sub_keep", "title": "Моя подача", "author": "Я", "base_votes": 0},
+        ],
+        "submissions": "тоже сломано",
+    }
+    with open(os.path.join(corrupt_home, "shop.json"), "w", encoding="utf-8") as f:
+        _json.dump(corrupt, f, ensure_ascii=False)
+    try:
+        repaired = shop.load_state()
+        ids = {p.get("id") for p in repaired["proposals"]}
+        check("w1" in ids and "w10" in ids and "sub_keep" in ids,
+              "битые предложения отброшены, seed дополнен, подача сохранена")
+        check(repaired["my_votes"] == ["w1"],
+              f"голоса очищены от мусора/несуществующих id ({repaired['my_votes']})")
+        check(repaired["vote_delta"].get("w1") == 3 and "ghost" not in repaired["vote_delta"],
+              "дельты голосов приведены к целым и очищены")
+        check(repaired["owned"] == {} and repaired["submissions"] == [],
+              "сломанные owned/submissions безопасно сброшены")
+        # UI-путь: список и переключение не падают.
+        lp = shop.list_proposals(repaired)
+        check(all(isinstance(p, dict) and "votes" in p for p in lp),
+              "list_proposals устойчив к восстановленным данным")
+        repaired, tr = shop.toggle_vote(repaired, "w2")
+        check(tr.get("ok") and "w2" in repaired["my_votes"],
+              "голосование работает после восстановления")
+        repaired, tr2 = shop.toggle_vote(repaired, "ghost")
+        check(not tr2.get("ok"), "голос за несуществующий proposal отклонён")
+    finally:
+        os.environ["NOCTURNE_HOME"] = TEST_HOME
 
     print("\n" + "=" * 70)
     if fails:

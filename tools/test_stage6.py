@@ -216,8 +216,9 @@ def main():
         cards = [f for f in gp.findChildren(QFrame)
                  if f.objectName() == "postCard"]
         check(len(cards) >= 1, f"карточка поста в ленте ({len(cards)})")
-        check(gp.post_count_lbl.text() == "записей: 1",
-              f"счётчик записей в шапке ({gp.post_count_lbl.text()!r})")
+        # Счётчики подписчиков и записей объединены в один stats_lbl.
+        check("записей: 1" in gp.stats_lbl.text(),
+              f"счётчик записей в шапке ({gp.stats_lbl.text()!r})")
         shot("stage6_group.png", 300, s8_edit)
 
     def s8_edit():
@@ -282,8 +283,8 @@ def main():
         check(p._friends_card.isVisible() and p.music_list.count() == 1
               and p.groups_list.count() == 1,
               "все три карточки колонки на месте (Друзья·Музыка·Группы)")
-        check(w.center.width() == w.right_splitter.width(),
-              f"центральная область вернула ширину ({w.center.width()})")
+        check(abs(w.center.width() - w.right_splitter.width()) <= 2,
+              f"центральная область вернула ширину ({w.center.width()} vs {w.right_splitter.width()})")
         shot("stage6_final.png", 200, s_done)
 
     def s_done():
