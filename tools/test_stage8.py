@@ -30,6 +30,7 @@
 import base64
 import json
 import os
+os.environ.setdefault("NOCTURNE_DISABLE_AUTO_UPDATE", "1")
 import shutil
 import socket
 import sys

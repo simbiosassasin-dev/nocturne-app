@@ -20,6 +20,7 @@
     python -u tools/test_seasons.py
 """
 import os
+os.environ.setdefault("NOCTURNE_DISABLE_AUTO_UPDATE", "1")
 import shutil
 import sys
 import time

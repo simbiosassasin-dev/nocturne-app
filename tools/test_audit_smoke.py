@@ -20,6 +20,7 @@ H. Phone: все вкладки и shop-оверлей/пикер собираю
     python -u tools/test_audit_smoke.py
 """
 import os
+os.environ.setdefault("NOCTURNE_DISABLE_AUTO_UPDATE", "1")
 import shutil
 import sys
 import threading

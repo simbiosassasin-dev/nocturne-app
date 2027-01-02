@@ -15,6 +15,7 @@
        venv/bin/python tools/test_stage5.py
 """
 import os
+os.environ.setdefault("NOCTURNE_DISABLE_AUTO_UPDATE", "1")
 import sys
 import json
 

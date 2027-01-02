@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Сценарный прогон Этапа 2: профиль (обложка/аватар/рамка/стена), чат, сайдбар."""
 import os
+os.environ.setdefault("NOCTURNE_DISABLE_AUTO_UPDATE", "1")
 import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "wayland")

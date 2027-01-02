@@ -1241,6 +1241,8 @@ class MainWindow(QMainWindow):
     # --- Автопроверка обновлений с выбором из 3 кнопок ---
 
     def _bg_check_updates(self):
+        if os.environ.get("NOCTURNE_DISABLE_AUTO_UPDATE") == "1":
+            return
         prefs = store.load_prefs()
         if not prefs.get("auto_update_notify", True):
             return
@@ -1267,7 +1269,15 @@ class MainWindow(QMainWindow):
         sha_txt = f" ({rel['sha'][:7]})" if rel.get("sha") else ""
         date_txt = f" от {rel['published_at']}" if rel.get("published_at") else ""
 
+        if getattr(self, "_active_update_box", None) is not None:
+            try:
+                self._active_update_box.close()
+            except Exception:
+                pass
+
         box = QMessageBox(self)
+        self._active_update_box = box
+        box.setAttribute(Qt.WA_DeleteOnClose, True)
         box.setWindowTitle("Обновление Nocturne")
         box.setIcon(QMessageBox.Icon.Information)
         box.setText(f"Доступна новая сборка: {name}{sha_txt}{date_txt}")
@@ -1277,44 +1287,48 @@ class MainWindow(QMainWindow):
         btn_later = box.addButton("Позже", QMessageBox.ButtonRole.RejectRole)
         btn_never = box.addButton("🔕 Никогда не уведомлять", QMessageBox.ButtonRole.DestructiveRole)
         box.setDefaultButton(btn_now)
-        box.exec()
 
-        clicked = box.clickedButton()
-        if clicked == btn_never:
-            store.save_prefs({"auto_update_notify": False})
-            self.toast("Уведомления об обновлениях отключены (можно включить в Настройках)")
-            return
-        if clicked != btn_now:
-            return
+        # Немодальный показ: фоновое уведомление не должно блокировать UI
+        # или ввод пользователя через exec().
+        def _on_button(clicked):
+            if clicked == btn_never:
+                store.save_prefs({"auto_update_notify": False})
+                self.toast("Уведомления об обновлениях отключены (можно включить в Настройках)")
+                return
+            if clicked != btn_now:
+                return
 
-        # Запускаем скачивание и установку
-        import threading
-        self.toast(f"⬇ Скачиваем обновление {rel.get('asset_name')}…")
+            # Запускаем скачивание и установку
+            import threading
+            self.toast(f"⬇ Скачиваем обновление {rel.get('asset_name')}…")
 
-        def _prog(done, total):
-            pct = f"{int(done * 100 / total)}%" if total > 0 else f"{done // (1024 * 1024)} МБ"
-            QTimer.singleShot(0, self, lambda p=pct: self.toast(f"⬇ Загрузка обновления: {p}"))
+            def _prog(done, total):
+                pct = f"{int(done * 100 / total)}%" if total > 0 else f"{done // (1024 * 1024)} МБ"
+                QTimer.singleShot(0, self, lambda p=pct: self.toast(f"⬇ Загрузка обновления: {p}"))
 
-        def _dl():
-            try:
-                path = updater.download_release_asset(rel, on_progress=_prog)
-                launched = updater.launch_installer(path)
-            except Exception as exc:
-                path, launched = exc, False
+            def _dl():
+                try:
+                    path = updater.download_release_asset(rel, on_progress=_prog)
+                    launched = updater.launch_installer(path)
+                except Exception as exc:
+                    path, launched = exc, False
 
-            def _finish():
-                if isinstance(path, Exception):
-                    self.toast(f"Ошибка загрузки обновления: {path}")
-                    return
-                if launched:
-                    self.toast("Установщик запущен — перезапускаем Nocturne…")
-                    QTimer.singleShot(1200, self, lambda: QApplication.instance().quit())
-                else:
-                    self.toast(f"Обновление скачано: {path}")
+                def _finish():
+                    if isinstance(path, Exception):
+                        self.toast(f"Ошибка загрузки обновления: {path}")
+                        return
+                    if launched:
+                        self.toast("Установщик запущен — перезапускаем Nocturne…")
+                        QTimer.singleShot(1200, self, lambda: QApplication.instance().quit())
+                    else:
+                        self.toast(f"Обновление скачано: {path}")
 
-            QTimer.singleShot(0, self, _finish)
+                QTimer.singleShot(0, self, _finish)
 
-        threading.Thread(target=_dl, daemon=True).start()
+            threading.Thread(target=_dl, daemon=True).start()
+
+        box.buttonClicked.connect(_on_button)
+        box.open()
 
 
     def _position_friend_toast(self):

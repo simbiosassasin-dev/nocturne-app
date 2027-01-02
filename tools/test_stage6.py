@@ -14,6 +14,7 @@
 """
 import json
 import os
+os.environ.setdefault("NOCTURNE_DISABLE_AUTO_UPDATE", "1")
 import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "wayland")

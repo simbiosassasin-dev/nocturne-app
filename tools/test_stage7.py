@@ -28,6 +28,7 @@ import sys
 os.environ.setdefault("QT_QPA_PLATFORM", "wayland")
 # Тест никогда не пишет в реальный профиль пользователя.
 os.environ.setdefault("NOCTURNE_HOME", "/tmp/opencode/nocturne_home7")
+os.environ["NOCTURNE_DISABLE_AUTO_UPDATE"] = "1"
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, ROOT)
 
