@@ -18,7 +18,8 @@ import flet as ft
 from core import (assets_registry as ar, badges as badges_mod,
                   emoji as emoji_core, feed, friends as friends_mod, guide as guide_mod, relay as relay_mod,
                   layout as layout_mod, paths, player, search as search_mod,
-                  seasons, store, sync as sync_mod, themes, updater)
+                  seasons, shop as shop_mod, store, sync as sync_mod, themes,
+                  updater)
 
 try:
     from audio import FletAudioBackend
@@ -1938,8 +1939,9 @@ class NocturneApp:
     # --- карточки «Друзья · Музыка · Группы» (Этап 6/7) ---
 
     def _profile_cards(self):
-        """Три карточки колонки: «Друзья · Музыка · Группы»."""
-        return [self._card_friends(), self._card_music(), self._card_groups()]
+        """Карточки профиля: «Друзья · Музыка · Группы · Магазин»."""
+        return [self._card_friends(), self._card_music(), self._card_groups(),
+                self._shop_entry_card()]
 
     def _card_head(self, icon, title, count=None, actions=None):
         t = self._colors()
@@ -3799,6 +3801,196 @@ class NocturneApp:
             rows.append(self._btn("🔑 Выдать все (owner)", self._owner_issue_all,
                                   tone="gold", height=34, text_size=11))
         return ft.Column(rows, spacing=8)
+
+    # --- Этап 14, Задача 3: Магазин стикеров (полноэкранный) ---
+
+    def _shop_entry_card(self):
+        t = self._colors()
+        return self._card(ft.Column([
+            self._card_head(ft.Icons.STOREFRONT, "Магазин стикеров"),
+            self._muted("Витрина фирменных и авторских паков, Мастерская голосования "
+                         "художников и загрузка своего набора.", size=11, max_lines=2),
+            self._btn("🛍 Открыть Магазин", self._open_shop, tone="gold",
+                      height=38, text_size=12),
+        ], spacing=8), pad=13)
+
+    def _open_shop(self, e=None):
+        self.shop_tab = getattr(self, "shop_tab", "store")
+        host = ft.Container(left=0, top=0, right=0, bottom=0, bgcolor="#0B0709",
+                            padding=12, content=self._shop_screen())
+        self._shop_overlay = host
+        try:
+            self.page.overlay.append(host)
+            self.page.update()
+        except Exception:
+            pass
+
+    def _close_shop(self, e=None):
+        host = getattr(self, "_shop_overlay", None)
+        if host is not None:
+            try:
+                self.page.overlay.remove(host)
+                self.page.update()
+            except Exception:
+                pass
+        self._shop_overlay = None
+
+    def _shop_refresh(self):
+        host = getattr(self, "_shop_overlay", None)
+        if host is not None:
+            host.content = self._shop_screen()
+            try:
+                self.page.update()
+            except Exception:
+                pass
+
+    def _shop_switch(self, tab, e=None):
+        self.shop_tab = tab
+        self._shop_refresh()
+
+    def _shop_obtain(self, pid, e=None):
+        st = shop_mod.load_state()
+        _st, res = shop_mod.obtain_pack(st, pid)
+        if res.get("ok"):
+            self.toast("Пак добавлен в панель стикеров" if not res.get("already")
+                       else "Пак уже в коллекции")
+        self._shop_refresh()
+
+    def _shop_vote(self, pid, e=None):
+        st = shop_mod.load_state()
+        st, res = shop_mod.toggle_vote(st, pid)
+        if not res.get("ok") and res.get("error") == "limit":
+            self.toast(res.get("message", "Не более 5 наборов"))
+        self._shop_refresh()
+
+    def _shop_submit(self, e=None):
+        st = shop_mod.load_state()
+        st, res = shop_mod.submit_pack(
+            st, getattr(self, "shop_title", ""), getattr(self, "shop_author", ""),
+            getattr(self, "shop_desc", ""))
+        if res.get("ok"):
+            self.toast("Набор отправлен в Мастерскую")
+            self.shop_title = self.shop_author = self.shop_desc = ""
+        else:
+            self.toast("Укажите название (≥2 символов)")
+        self._shop_refresh()
+
+    def _shop_screen(self):
+        t = self._colors()
+        tab = getattr(self, "shop_tab", "store")
+        tabs = [("store", "Витрина"), ("vote", "Голосование"), ("author", "Автор")]
+        seg = ft.Row([
+            self._btn(lbl, lambda e, k=k: self._shop_switch(k),
+                      tone="gold" if tab == k else "plain", height=32, text_size=10, radius=9)
+            for k, lbl in tabs
+        ], spacing=6, wrap=True)
+        if tab == "vote":
+            body = self._shop_vote_view()
+        elif tab == "author":
+            body = self._shop_author_view()
+        else:
+            body = self._shop_store_view()
+        return ft.Column([
+            ft.Row([
+                ft.Text("🛍 Магазин", size=16, weight=ft.FontWeight.W_800,
+                        color=t["bone"], expand=True),
+                self._icon_btn(ft.Icons.CLOSE, self._close_shop, size=34, icon_size=17),
+            ]),
+            seg,
+            ft.Container(content=ft.Column([body], scroll=ft.ScrollMode.AUTO),
+                         expand=True),
+        ], spacing=8)
+
+    def _shop_store_view(self):
+        t = self._colors()
+        st = shop_mod.load_state()
+        out = []
+        for p in shop_mod.list_packs():
+            owned = shop_mod.is_owned(st, p["id"])
+            action = self._btn(
+                "✓" if owned else ("Получить" if p.get("price", 0) == 0 else f"{p['price']}✦"),
+                None if owned else (lambda e, pid=p["id"]: self._shop_obtain(pid)),
+                tone="plain" if owned else "gold", height=32, text_size=10, radius=8)
+            out.append(ft.Container(
+                content=ft.Row([
+                    ft.Container(ft.Text(p.get("glyph", "★"), size=22, color="#fff",
+                                         weight=ft.FontWeight.W_800, text_align="center"),
+                                 width=48, height=48, border_radius=13,
+                                 alignment=ft.Alignment(0, 0), bgcolor=p.get("color", "#555")),
+                    ft.Column([
+                        ft.Text(p["title"], size=13, weight=ft.FontWeight.W_700,
+                                color=t["bone"], max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS),
+                        ft.Text(f"{p.get('author','')} · {p.get('stickers','')} стикеров · "
+                                + ("бесплатно" if p.get("price", 0) == 0 else f"{p['price']} ✦"),
+                                size=10, color=t["ash"], max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS),
+                    ], spacing=2, expand=True),
+                    action,
+                ], spacing=9, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                padding=9, border_radius=12,
+                bgcolor=hexrgba(t["panel2"], 0.55),
+                border=ft.Border.all(1, hexrgba(t["gold"], 0.16))))
+        return ft.Column(out, spacing=7)
+
+    def _shop_vote_view(self):
+        t = self._colors()
+        st = shop_mod.load_state()
+        chosen = len(st.get("my_votes", []))
+        out = [self._muted(f"Отмечено {chosen}/{shop_mod.MAX_VOTES}. Топ-5 попадают в продажу. "
+                           "Голосуйте за 1–5 наборов.", size=10)]
+        top = {p["id"] for p in shop_mod.top_proposals(st, 5)}
+        for p in shop_mod.list_proposals(st):
+            voted = p["id"] in st.get("my_votes", [])
+            out.append(ft.Container(
+                content=ft.Column([
+                    ft.Row([
+                        ft.Container(ft.Text(p.get("glyph", "★"), size=18, color="#fff",
+                                             weight=ft.FontWeight.W_800, text_align="center"),
+                                     width=38, height=38, border_radius=10,
+                                     alignment=ft.Alignment(0, 0), bgcolor=p.get("color", "#555")),
+                        ft.Column([
+                            ft.Text(("🏆 " if p["id"] in top else "") + p["title"], size=12,
+                                    weight=ft.FontWeight.W_700, color=t["bone"], max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS),
+                            ft.Text(f"{p.get('author','')} · {p['votes']} голосов",
+                                    size=9, color=t["ash"]),
+                        ], spacing=1, expand=True),
+                        self._btn("✓" if voted else "Голос",
+                                  lambda e, pid=p["id"]: self._shop_vote(pid),
+                                  tone="plain" if voted else "gold", height=30,
+                                  text_size=10, radius=8),
+                    ], spacing=8),
+                    ft.ProgressBar(value=min(1.0, p["votes"] / 350.0),
+                                   color=t["gold"], bgcolor=hexrgba(t["ash"], 0.25),
+                                   height=5),
+                ], spacing=5),
+                padding=8, border_radius=10,
+                bgcolor=hexrgba(t["panel2"], 0.45),
+                border=ft.Border.all(1, hexrgba(t["gold"], 0.14))))
+        return ft.Column(out, spacing=6)
+
+    def _shop_author_view(self):
+        t = self._colors()
+
+        def setf(attr):
+            def h(e):
+                setattr(self, attr, str(e.control.value or ""))
+            return h
+
+        return ft.Column([
+            self._muted("Загрузите свой набор (PNG с прозрачным фоном или ZIP). "
+                         f"Монетизация: {shop_mod.AUTHOR_SHARE} после голосования и модерации.",
+                         size=10, max_lines=4),
+            self._input(value=getattr(self, "shop_title", ""), placeholder="Название пака",
+                        on_change=setf("shop_title"), height=40, text_size=12),
+            self._input(value=getattr(self, "shop_author", ""), placeholder="Ваш ник",
+                        on_change=setf("shop_author"), height=40, text_size=12),
+            self._input(value=getattr(self, "shop_desc", ""), placeholder="Описание / стиль",
+                        on_change=setf("shop_desc"), height=40, text_size=12),
+            self._btn("Отправить на модерацию / голосование", self._shop_submit,
+                      tone="primary", height=42, text_size=12),
+        ], spacing=8)
 
     def _profile_main(self, st, q):
         t = self._colors()

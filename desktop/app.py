@@ -24,6 +24,7 @@ from core import (updater, friends as friends_mod, assets_registry, feed, hub, p
 from desktop import anim, chat_ui, feed_ui, group_ui, hub_ui, profile_ui
 from desktop import season_ui
 from desktop import service_ui
+from desktop import shop_ui
 from desktop import sticker_ui
 from desktop import themes
 from desktop import views as v
@@ -438,6 +439,7 @@ class MainWindow(QMainWindow):
         self._add_page("chat", "Чат", "✉", chat_ui.ChatPage(self.signals))
         self._add_page("search", "Поиск", "⌕", v.SearchPage(self.signals))
         self._add_page("queue", "Плеер", "▶", v.QueuePage(self.signals))
+        self._add_page("shop", "Магазин", "🛍", shop_ui.ShopPage(self.signals))
         self._add_page("history", "История", "◷", v.HistoryPage(self.signals))
         self._add_page("playlists", "Плейлисты", "♫", v.PlaylistsPage(self.signals))
         self._add_page("sources", "Источники", "⚯", v.SourcesPage(self.signals))

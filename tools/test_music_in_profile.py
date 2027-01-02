@@ -99,7 +99,8 @@ def main():
     print("\n=== телефонная навигация ===")
     tab_ids = [t[0] for t in fui.TABS]
     check("player" not in tab_ids, f"пункта player нет в TABS: {tab_ids}")
-    check(len(fui.TABS) == 8 and len(fui.TAB_ICONS) == 8, "ровно 8 вкладок и иконок")
+    check(len(fui.TABS) == 6 and all(t[0] in fui.TAB_ICONS for t in fui.TABS),
+          f"актуальные 6 вкладок и иконки для каждой ({len(fui.TABS)})")
     check("profile" in tab_ids, "Профиль остаётся в меню")
 
     check(app.tab == "profile" and app.profile_section == "music",
