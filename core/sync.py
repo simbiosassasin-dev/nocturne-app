@@ -7,7 +7,9 @@
 """
 import hashlib
 import json
+import logging
 import os
+import queue
 import random
 import socket
 import threading
@@ -23,6 +25,7 @@ DEFAULT_PORT = 8750
 DISCOVER_PORT = 8751
 DISCOVER_MAGIC = b"NOCTURNE_DISCOVER_V1"
 SYNC_INTERVAL = 12
+log = logging.getLogger("nocturne.sync")
 MAX_HTTP_BODY_BYTES = feed.MAX_SYNC_PACKET_BYTES + 131072
 
 
@@ -140,74 +143,159 @@ def _subnet_candidate_urls(ports):
     return urls
 
 
-def lookup_friend_by_short_id(short_id, extra_urls=None, timeout=1.5):
-    """Ищет узел по короткому Nocturne ID (NCT-XXXX-XXXX) в локальной сети (UDP + быстрый скан подсети)."""
+def lookup_friend_by_short_id(short_id, extra_urls=None, timeout=1.5, overall_timeout=14.0):
+    """Ищет узел по короткому Nocturne ID (NCT-XXXX-XXXX) в LAN и через relay параллельно.
+
+    Возвращает dict с ``code``/``name``/``short_id`` (или ``{"error": "self"}``)
+    либо ``None``. Функция НИКОГДА не работает дольше ``overall_timeout`` секунд
+    и не бросает исключений наружу: все сетевые ошибки логируются и обрабатываются.
+    """
     from concurrent.futures import ThreadPoolExecutor, as_completed
-    norm = friends.normalize_short_id(short_id)
+    try:
+        norm = friends.normalize_short_id(short_id)
+    except Exception as exc:
+        log.warning("normalize_short_id failed: %r", exc)
+        return None
     if not norm:
         return None
-    if norm == friends.my_short_id():
-        return {"error": "self"}
-
-    cfg = {}
     try:
-        cfg = load_config()
-    except Exception:
-        pass
-    my_port = int(cfg.get("port") or DEFAULT_PORT)
-    ports = []
-    for pt in (my_port, DEFAULT_PORT, 18751, 8750):
-        if pt not in ports:
-            ports.append(pt)
+        if norm == friends.my_short_id():
+            return {"error": "self"}
+    except Exception as exc:
+        log.warning("my_short_id failed: %r", exc)
 
-    priority_urls = []
-    for u in (extra_urls or []):
-        u = str(u or "").strip().rstrip("/")
-        if u and u not in priority_urls:
-            priority_urls.append(u)
-    su = str(cfg.get("server_url") or "").rstrip("/")
-    if su and su not in priority_urls:
-        priority_urls.append(su)
     try:
-        for item in discover(timeout=0.8):
-            u = str(item.get("url") or "").rstrip("/")
-            if u and u not in priority_urls:
-                priority_urls.append(u)
+        budget_total = float(overall_timeout or 14.0)
     except Exception:
-        pass
+        budget_total = 14.0
+    deadline = time.monotonic() + max(2.0, min(budget_total, 60.0))
 
-    q = urllib.parse.urlencode({"id": norm})
+    def _rem():
+        return max(0.0, deadline - time.monotonic())
 
     def _probe(base, t_out):
+        left = _rem()
+        if left <= 0.05:
+            return None
         try:
+            eff_timeout = max(0.15, min(float(t_out or timeout), left))
+            q = urllib.parse.urlencode({"id": norm})
             req = urllib.request.Request(f"{base}/friend/lookup?{q}", method="GET")
-            with urllib.request.urlopen(req, timeout=t_out) as resp:
+            with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                if data.get("ok") and data.get("code"):
+                if isinstance(data, dict) and data.get("ok") and data.get("code"):
+                    data.setdefault("short_id", norm)
                     return data
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("probe %s failed: %r", base, exc)
         return None
 
-    for base in priority_urls:
-        res = _probe(base, timeout)
-        if res:
-            return res
+    def _lan_worker(out_q):
+        pool = None
+        try:
+            cfg = {}
+            try:
+                cfg = load_config() or {}
+            except Exception as exc:
+                log.debug("load_config failed: %r", exc)
+            my_port = int(cfg.get("port") or DEFAULT_PORT)
+            ports = []
+            for pt in (my_port, DEFAULT_PORT, 18751, 8750):
+                try:
+                    pt = int(pt)
+                except Exception:
+                    continue
+                if pt not in ports:
+                    ports.append(pt)
 
-    candidates = [u for u in _subnet_candidate_urls(ports) if u not in priority_urls]
-    if candidates:
-        with ThreadPoolExecutor(max_workers=64) as pool:
-            futs = [pool.submit(_probe, u, 0.45) for u in candidates]
-            for fut in as_completed(futs):
-                res = fut.result()
-                if res:
-                    return res
+            priority_urls = []
+            for u in (extra_urls or []):
+                u = str(u or "").strip().rstrip("/")
+                if u and u not in priority_urls:
+                    priority_urls.append(u)
+            su = str(cfg.get("server_url") or "").rstrip("/")
+            if su and su not in priority_urls:
+                priority_urls.append(su)
+            if _rem() > 1.0:
+                try:
+                    for item in discover(timeout=min(0.6, _rem())):
+                        u = str(item.get("url") or "").rstrip("/")
+                        if u and u not in priority_urls:
+                            priority_urls.append(u)
+                except Exception as exc:
+                    log.debug("discover failed: %r", exc)
+
+            # 1. Приоритетные адреса — параллельно и с жёстким бюджетом времени.
+            if priority_urls and _rem() > 0.2:
+                pri_budget = min(2.5, max(0.3, _rem() - 0.5))
+                pool = ThreadPoolExecutor(max_workers=min(16, len(priority_urls)))
+                try:
+                    futs = [pool.submit(_probe, u, min(timeout, 1.2)) for u in priority_urls]
+                    try:
+                        for fut in as_completed(futs, timeout=pri_budget):
+                            res = fut.result()
+                            if res:
+                                out_q.put(("result", res))
+                                return
+                    except Exception:
+                        pass
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    pool = None
+
+            # 2. Быстрый скан /24 подсети — ограничен по времени, без блокирующего
+            #    ожидания завершения всех сокетов при выходе или таймауте.
+            candidates = [u for u in _subnet_candidate_urls(ports) if u not in priority_urls]
+            if candidates and _rem() > 0.8:
+                scan_budget = min(4.5, max(0.5, _rem() - 0.5))
+                pool = ThreadPoolExecutor(max_workers=128)
+                try:
+                    futs = [pool.submit(_probe, u, min(0.45, timeout)) for u in candidates]
+                    try:
+                        for fut in as_completed(futs, timeout=scan_budget):
+                            res = fut.result()
+                            if res:
+                                out_q.put(("result", res))
+                                return
+                    except Exception:
+                        pass
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    pool = None
+        except Exception as exc:
+            log.warning("LAN friend lookup error: %r", exc)
+        finally:
+            out_q.put(("done", None))
+
+    def _relay_worker(out_q):
+        try:
+            rel_res = relay.lookup_via_relay(norm, timeout=min(7.0, max(2.0, _rem())))
+            if isinstance(rel_res, dict) and rel_res.get("code"):
+                out_q.put(("result", rel_res))
+        except Exception as exc:
+            log.warning("relay friend lookup error: %r", exc)
+        finally:
+            out_q.put(("done", None))
+
+    out_q = queue.Queue()
     try:
-        rel_res = relay.lookup_via_relay(norm, timeout=6.0)
-        if isinstance(rel_res, dict) and rel_res.get("code"):
-            return rel_res
-    except Exception:
-        pass
+        threading.Thread(target=_lan_worker, args=(out_q,), daemon=True).start()
+        threading.Thread(target=_relay_worker, args=(out_q,), daemon=True).start()
+        done_count = 0
+        while done_count < 2:
+            left = _rem()
+            if left <= 0:
+                break
+            try:
+                kind, payload = out_q.get(timeout=min(left, 0.4))
+            except queue.Empty:
+                continue
+            if kind == "result" and isinstance(payload, dict) and payload.get("code"):
+                return payload
+            if kind == "done":
+                done_count += 1
+    except Exception as exc:
+        log.exception("lookup_friend_by_short_id unexpected error: %r", exc)
     return None
 
 class SyncServer:

@@ -47,7 +47,10 @@ def lookup_via_relay(short_id, timeout=6.5):
     reply_topic = "nocturne_rep_" + uuid.uuid4().hex[:20]
     target_topic = topic_for_short_id(norm)
 
-    # Сначала открываем поток ожидания ответа на reply_topic, затем шлём lookup
+    # Сначала открываем поток ожидания ответа на reply_topic, затем шлём lookup.
+    # Поток слушателя ограничен жёстким общим дедлайном (не только socket timeout),
+    # чтобы keepalive-строки ntfy не удерживали поток бесконечно.
+    deadline = time.monotonic() + max(1.0, float(timeout or 6.5))
     result_box = []
     ready_evt = threading.Event()
 
@@ -55,9 +58,11 @@ def lookup_via_relay(short_id, timeout=6.5):
         url = f"{RELAY_BASE}/{reply_topic}/json?since=all"
         req = urllib.request.Request(url, headers={"User-Agent": UA})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=max(1.0, deadline - time.monotonic())) as resp:
                 ready_evt.set()
                 for raw_line in resp:
+                    if time.monotonic() >= deadline:
+                        break
                     line = raw_line.decode("utf-8", "ignore").strip()
                     if not line:
                         continue
@@ -69,22 +74,25 @@ def lookup_via_relay(short_id, timeout=6.5):
                         result_box.append(msg)
                         return
         except Exception:
+            pass
+        finally:
             ready_evt.set()
 
     t = threading.Thread(target=_listen_reply, daemon=True)
     t.start()
-    ready_evt.wait(timeout=1.2)
+    ready_evt.wait(timeout=min(1.2, max(0.1, deadline - time.monotonic())))
     try:
-        publish(target_topic, {
-            "kind": "lookup",
-            "target_id": norm,
-            "reply_to": reply_topic,
-            "ts": int(time.time()),
-        }, timeout=4.0)
+        if time.monotonic() < deadline:
+            publish(target_topic, {
+                "kind": "lookup",
+                "target_id": norm,
+                "reply_to": reply_topic,
+                "ts": int(time.time()),
+            }, timeout=min(4.0, max(0.5, deadline - time.monotonic())))
     except Exception:
         return None
 
-    t.join(timeout=timeout)
+    t.join(timeout=max(0.0, deadline - time.monotonic()))
     return result_box[0] if result_box else None
 
 def deliver_request_via_relay(target_short_id, envelope, timeout=5.0):

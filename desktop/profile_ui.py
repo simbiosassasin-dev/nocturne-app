@@ -796,7 +796,9 @@ class FriendsHubDialog(QDialog):
             last_err = ""
             for base in addrs:
                 try:
-                    sync_mod.deliver_friend_request(base, env, timeout=6)
+                    res = sync_mod.deliver_friend_request(base, env, timeout=6)
+                    if isinstance(res, dict) and res.get("ok") is False:
+                        continue
                     QTimer.singleShot(0, self, lambda: self.status_lbl.setText("✓ Заявка доставлена!"))
                     return
                 except Exception as exc:
@@ -809,21 +811,47 @@ class FriendsHubDialog(QDialog):
         threading.Thread(target=deliver, daemon=True).start()
 
     def send_request(self):
-        raw = self.code_input.text().strip()
+        raw = (self.code_input.text() or "").strip()
+        if not raw:
+            self.status_lbl.setText("Введите Nocturne ID или код приглашения")
+            return
         short_id = friends_mod.normalize_short_id(raw)
         if short_id:
+            if getattr(self, "_friend_lookup_busy", False):
+                return
             if short_id == friends_mod.my_short_id():
                 self.status_lbl.setText("Это ваш собственный Nocturne ID")
                 return
+            self._friend_lookup_busy = True
             self.status_lbl.setText(f"Поиск {short_id} в сети…")
             import threading
+            import traceback
+
             def lookup_and_send():
-                found = sync_mod.lookup_friend_by_short_id(short_id)
-                if not found or not found.get("code"):
-                    QTimer.singleShot(0, self, lambda: self.status_lbl.setText(
-                        f"Пользователь {short_id} не найден в Wi-Fi (проверьте, что оба в одной сети)"))
-                    return
-                QTimer.singleShot(0, self, lambda c=found["code"]: self._submit_invite_code(c))
+                try:
+                    found = sync_mod.lookup_friend_by_short_id(short_id)
+                    if isinstance(found, dict) and found.get("error") == "self":
+                        QTimer.singleShot(0, self, lambda: self.status_lbl.setText(
+                            "Это ваш собственный Nocturne ID"))
+                    elif not found or not found.get("code"):
+                        QTimer.singleShot(0, self, lambda: self.status_lbl.setText(
+                            f"Пользователь {short_id} не найден (проверьте интернет/Wi-Fi, что у друга открыт Nocturne, или используйте полный код NOCTURNE-FRIEND-…)"))
+                    else:
+                        QTimer.singleShot(0, self, lambda c=found["code"]: self._submit_invite_code(c))
+                except Exception as exc:
+                    traceback.print_exc()
+                    QTimer.singleShot(0, self, lambda msg=str(exc)[:90]: self.status_lbl.setText(
+                        f"✗ Ошибка поиска {short_id}: {msg}"))
+                finally:
+                    def _finish():
+                        self._friend_lookup_busy = False
+                        try:
+                            if self.status_lbl.text().startswith("Поиск "):
+                                self.status_lbl.setText(
+                                    f"Поиск {short_id} завершён без результата — попробуйте полный код NOCTURNE-FRIEND-…")
+                        except Exception:
+                            pass
+                    QTimer.singleShot(0, self, _finish)
             threading.Thread(target=lookup_and_send, daemon=True).start()
             return
         self._submit_invite_code(raw)

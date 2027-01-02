@@ -7,10 +7,14 @@
 общее ядро core/ и FletAudioBackend (flet_audio).
 """
 import asyncio
+import inspect
 import json
+import logging
 import os
+import sys
 import threading
 import time
+import traceback
 import uuid
 
 import flet as ft
@@ -31,6 +35,11 @@ try:
     import profile_cards
 except ImportError:
     from phone import profile_cards
+
+log = logging.getLogger("nocturne.phone")
+
+# Общий предел ожидания ответа поиска друга по короткому коду в UI (сек).
+FRIEND_LOOKUP_TIMEOUT = 18.0
 
 
 # Задача 3: отдельный пункт «Плеер» убран из меню — плеер встроен в
@@ -254,6 +263,27 @@ class NocturneApp:
         self.friends_hub_open = False  # Этап 12: инвайт/заявки в карточке Друзья
         self.badges_editor_open = False  # Этап 13: редактор бейджей профиля
         self.friend_code_draft = ""
+        self.friend_searching = False
+        self.friend_lookup_status = ""
+        self.friend_lookup_result = None
+        self._friend_code_input = None
+        self._friend_search_btn = None
+        self._friend_search_btn_text = None
+        self._friend_status_lbl = None
+        self._friend_result_box = None
+        # Состояние камеры: флаг True выставляется ТОЛЬКО после await camera.initialize().
+        self.camera_initialized = False
+        self._qr_camera_initialized = False
+        self._qr_scanning_active = False
+        self._qr_scan_busy = False
+        self._qr_camera_overlay = None
+        self._qr_camera_ctl = None
+        self._qr_status_text = None
+        self._qr_scan_btn = None
+        self._camera_overlay = None
+        self._camera_ctl = None
+        self._camera_recording = False
+        self._permission_handler = None
         self._friend_code_cache = None
         self._friend_qr_png = None
         self._friend_qr_shown = False
@@ -2091,29 +2121,37 @@ class NocturneApp:
             return None
 
     def _close_camera_story(self, e=None):
+        self.camera_initialized = False
         host = getattr(self, "_camera_overlay", None)
+        camera = getattr(self, "_camera_ctl", None)
+        if camera is not None:
+            self._schedule_coro(self._release_camera_async, camera)
         if host is not None:
             try:
-                self.page.overlay.remove(host)
+                if host in self.page.overlay:
+                    self.page.overlay.remove(host)
                 self.page.update()
             except Exception:
                 pass
         self._camera_overlay = None
         self._camera_ctl = None
+        self._camera_recording = False
 
     def _open_camera_story(self, e=None):
         """Съёмка фото/видео с камеры устройства (flet-camera + Android intent).
 
-        Если расширение камеры не собрано/недоступно — честный fallback с
-        подсказкой выбрать файл из галереи (основной путь задачи).
+        Контрол Camera сначала монтируется на страницу и отрисовывается через
+        page.update(), и только затем запрашивается разрешение и вызывается
+        camera.initialize(). До завершения initialize() захват заблокирован.
         """
         try:
             import flet_camera as fc
         except Exception:
             self.toast("Камера недоступна в этой сборке — используйте «Галерея»")
             return
+        self._close_camera_story()
         t = self._colors()
-        status = ft.Text("Камера…", size=11, color=t["ash"])
+        status = ft.Text("Подготовка камеры…", size=11, color=t["ash"])
         camera = None
         try:
             camera = fc.Camera()
@@ -2132,35 +2170,49 @@ class NocturneApp:
             self.toast("Видео с камеры добавлено" if is_video else "Фото с камеры добавлено")
             self._safe_redraw()
 
-        async def take_photo(e):
+        def _require_ready():
+            if not getattr(self, "camera_initialized", False):
+                status.value = "Камера ещё инициализируется — подождите пару секунд…"
+                self._safe_update_widget(status)
+                self._safe_page_update()
+                return False
+            return True
+
+        async def take_photo(e=None):
+            if not _require_ready():
+                return
             try:
-                data = await camera.take_picture()
+                data = await self._camera_capture_bytes(camera)
                 use_file(self._save_captured_media(data, "jpg"), False)
             except Exception as exc:
-                status.value = "Фото: " + str(exc)[:90]
-                try:
-                    status.update()
-                except Exception:
-                    pass
+                log.warning("story take_picture failed: %r", exc)
+                status.value = "Фото: " + self._human_camera_error(exc)
+                self._safe_update_widget(status)
+                self._safe_page_update()
 
-        async def toggle_video(e):
+        async def toggle_video(e=None):
+            if not _require_ready():
+                return
             try:
                 recording = getattr(self, "_camera_recording", False)
                 if not recording:
                     await camera.start_video_recording()
                     self._camera_recording = True
-                    e.control.text = "■ Стоп"
+                    status.value = "Идёт запись видео…"
+                    self._safe_update_widget(status)
                 else:
                     data = await camera.stop_video_recording()
                     self._camera_recording = False
                     use_file(self._save_captured_media(data, "mp4"), True)
             except Exception as exc:
-                status.value = "Видео: " + str(exc)[:90]
-                try:
-                    status.update()
-                except Exception:
-                    pass
+                log.warning("story video recording failed: %r", exc)
+                self._camera_recording = False
+                status.value = "Видео: " + self._human_camera_error(exc)
+                self._safe_update_widget(status)
+                self._safe_page_update()
 
+        self._story_take_photo = take_photo
+        self._story_toggle_video = toggle_video
         host = ft.Container(
             left=0, top=0, right=0, bottom=0, bgcolor="#070506",
             content=ft.Column([
@@ -2174,17 +2226,33 @@ class NocturneApp:
                              clip_behavior=ft.ClipBehavior.ANTI_ALIAS),
                 status,
                 ft.Row([
-                    self._btn("📸 Фото", take_photo, tone="gold", height=42, expand=True),
-                    self._btn("🎥 Видео", toggle_video, tone="primary", height=42, expand=True),
+                    self._btn("📸 Фото", lambda e: self._schedule_coro(take_photo),
+                              tone="gold", height=42, expand=True),
+                    self._btn("🎥 Видео", lambda e: self._schedule_coro(toggle_video),
+                              tone="primary", height=42, expand=True),
                 ], spacing=8),
             ], spacing=8),
             padding=14)
         self._camera_overlay = host
         try:
             self.page.overlay.append(host)
-            self.page.update()
         except Exception:
             pass
+        # 1) Сначала монтируем Camera в дерево страницы и отправляем patch клиенту.
+        self._safe_page_update()
+
+        # 2) Только после монтирования запускаем проверку прав и initialize().
+        async def init_story_camera():
+            preset = getattr(getattr(fc, "ResolutionPreset", None), "HIGH", None)
+            ok = await self._initialize_camera_async(
+                camera, status_ctrl=status, enable_audio=True,
+                resolution_preset=preset, is_qr=False,
+                owner_check=lambda: self._camera_overlay is host and self._camera_ctl is camera,
+            )
+            if not ok:
+                self.camera_initialized = False
+
+        self._schedule_coro(init_story_camera)
 
     def _feed_open_story_form(self, e=None):
         self.story_form_open = not getattr(self, "story_form_open", False)
@@ -3111,7 +3179,7 @@ class NocturneApp:
         ]
         if getattr(self, "mobile_chat_fid", None):
             children.append(self._mobile_chat_panel())
-        if getattr(self, "friends_hub_open", False):
+        if getattr(self, "friends_hub_open", False) or getattr(self, "tab", "") == "friends":
             children.append(self._friends_hub_panel())
         else:
             children.append(self._btn(
@@ -3260,16 +3328,54 @@ class NocturneApp:
         try:
             import io
             from PIL import Image, ImageOps
-            from pyzbar.pyzbar import decode as zbar_decode
+        except Exception as exc:
+            log.debug("PIL недоступна для декодирования QR: %r", exc)
+            return ""
+        try:
             im = Image.open(io.BytesIO(bytes(raw_bytes)))
-            for variant in (im, ImageOps.grayscale(im), ImageOps.autocontrast(ImageOps.grayscale(im))):
-                res = zbar_decode(variant)
+            im.load()
+            rgb = im.convert("RGB")
+            max_side = max(rgb.size) if rgb.size else 0
+            if max_side > 1280:
+                ratio = 1280.0 / float(max_side)
+                rgb = rgb.resize((max(1, int(rgb.width * ratio)),
+                                  max(1, int(rgb.height * ratio))))
+        except Exception as exc:
+            log.debug("Не удалось открыть изображение QR: %r", exc)
+            return ""
+
+        # 1) pyzbar (в Android-сборке Flet libzbar поставляется пакетом flet-libzbar).
+        try:
+            from pyzbar.pyzbar import decode as zbar_decode
+            gray = ImageOps.grayscale(rgb)
+            auto_gray = ImageOps.autocontrast(gray)
+            variants = [rgb, gray, auto_gray]
+            for angle in (90, 180, 270):
+                variants.append(rgb.rotate(angle, expand=True))
+            for variant in variants:
+                try:
+                    res = zbar_decode(variant)
+                except Exception as exc:
+                    log.debug("zbar decode attempt failed: %r", exc)
+                    break
                 for item in (res or []):
                     val = item.data.decode("utf-8", "ignore").strip()
                     if val:
                         return val
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("pyzbar недоступен/ошибка: %r", exc)
+
+        # 2) OpenCV QRCodeDetector — запасной декодер, если модуль cv2 доступен.
+        try:
+            import cv2
+            import numpy as np
+            arr = np.array(rgb)
+            bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+            val, _pts, _straight = cv2.QRCodeDetector().detectAndDecode(bgr)
+            if val:
+                return str(val).strip()
+        except Exception as exc:
+            log.debug("cv2 QR fallback недоступен/ошибка: %r", exc)
         return ""
 
     def _decode_qr_from_file(self, file_path):
@@ -3279,68 +3385,445 @@ class NocturneApp:
         except Exception:
             return ""
 
+    @staticmethod
+    def _safe_update_widget(ctrl):
+        if ctrl is None:
+            return
+        try:
+            ctrl.update()
+        except Exception:
+            pass
+
+    def _safe_page_update(self):
+        try:
+            self.page.update()
+        except Exception as exc:
+            log.debug("page.update failed: %r", exc)
+
+    @staticmethod
+    def _human_camera_error(exc):
+        text = str(exc or "")[:160]
+        low = text.lower()
+        if "not initialized" in low:
+            return "камера ещё не инициализирована — повторите через пару секунд"
+        if "permission" in low or "denied" in low or "разреш" in low:
+            return "нет доступа к камере — разрешите камеру в настройках телефона"
+        if "in use" in low or "busy" in low or "max_cameras" in low:
+            return "камера занята другим приложением — закройте его и повторите"
+        return text or "неизвестная ошибка камеры"
+
+    def _create_permission_handler(self):
+        """Создаёт/возвращает сервис PermissionHandler и enum-типы разрешений.
+
+        Поддерживает API flet-permission-handler 1.2 (Permission.CAMERA) и
+        альтернативное имя PermissionType.CAMERA (или ft.PermissionHandler в будущих Flet).
+        """
+        PH = None
+        PermEnum = None
+        StatusEnum = None
+        try:
+            import flet_permission_handler as fph
+            PH = getattr(fph, "PermissionHandler", None)
+            PermEnum = (getattr(fph, "Permission", None)
+                        or getattr(fph, "PermissionType", None))
+            StatusEnum = getattr(fph, "PermissionStatus", None)
+        except Exception:
+            pass
+        if PH is None:
+            PH = getattr(ft, "PermissionHandler", None)
+            PermEnum = (PermEnum or getattr(ft, "PermissionType", None)
+                        or getattr(ft, "Permission", None))
+            StatusEnum = StatusEnum or getattr(ft, "PermissionStatus", None)
+        if PH is None:
+            return None, None, None
+        perm_cam = getattr(PermEnum, "CAMERA", None) if PermEnum is not None else None
+        ph = getattr(self, "_permission_handler", None)
+        if ph is None or not isinstance(ph, PH):
+            try:
+                ph = PH()
+            except Exception as exc:
+                log.warning("PermissionHandler() не создался: %r", exc)
+                return None, perm_cam, StatusEnum
+            self._permission_handler = ph
+        return ph, perm_cam, StatusEnum
+
+    def _platform_supports_permissions(self):
+        """PermissionHandler в Flet поддерживается на Android/iOS/Windows/Web."""
+        try:
+            plat = getattr(self.page, "platform", None)
+            web = bool(getattr(self.page, "web", False))
+            supported = [
+                ft.PagePlatform.ANDROID, ft.PagePlatform.ANDROID_TV,
+                ft.PagePlatform.IOS, ft.PagePlatform.WINDOWS,
+            ]
+            if plat is not None and not web and plat not in supported:
+                return False
+        except Exception:
+            pass
+        return True
+
+    async def _ensure_camera_permission(self):
+        """Проверяет и при необходимости запрашивает PermissionType.CAMERA / Permission.CAMERA.
+
+        Возвращает (ok: bool, message: str). При отказе ok=False, и вызывающий код
+        НЕ должен вызывать camera.initialize().
+        """
+        ph, perm_cam, StatusEnum = self._create_permission_handler()
+        if ph is None or perm_cam is None:
+            log.warning("PermissionHandler недоступен — полагаемся на диалог ОС камеры")
+            return True, ""
+        if not self._platform_supports_permissions():
+            log.info("PermissionHandler не поддерживается на этой платформе — пропускаем")
+            return True, ""
+
+        def _granted(st):
+            if st is None:
+                return False
+            if StatusEnum is not None:
+                try:
+                    if st == getattr(StatusEnum, "GRANTED", object()):
+                        return True
+                except Exception:
+                    pass
+            return str(getattr(st, "value", st)).strip().lower() == "granted"
+
+        def _permanently_denied(st):
+            val = str(getattr(st, "value", st)).strip().lower()
+            if val in ("permanentlydenied", "permanently_denied", "permanently-denied"):
+                return True
+            if StatusEnum is not None:
+                try:
+                    return st == getattr(StatusEnum, "PERMANENTLY_DENIED", object())
+                except Exception:
+                    return False
+            return False
+
+        try:
+            self._attach_page_service(ph)
+            # page.update() обязателен до обращения к сервису, чтобы клиент узнал его id.
+            self._safe_page_update()
+
+            st = await asyncio.wait_for(ph.get_status(perm_cam), timeout=8.0)
+            if _granted(st):
+                return True, ""
+            st = await asyncio.wait_for(ph.request(perm_cam), timeout=15.0)
+            if _granted(st):
+                return True, ""
+            if _permanently_denied(st):
+                return False, (
+                    "Нет доступа к камере: разрешение запрещено. Откройте настройки Android → "
+                    "Приложения → Nocturne → Разрешения → Камера, либо выберите QR из галереи."
+                )
+            return False, (
+                "Нет разрешения на камеру. Разрешите доступ к камере для Nocturne "
+                "в настройках телефона или выберите QR-код из галереи."
+            )
+        except ft.FletUnsupportedPlatformException as exc:
+            log.info("PermissionHandler unsupported: %r", exc)
+            return True, ""
+        except asyncio.TimeoutError:
+            log.warning("Запрос разрешения камеры завис (таймаут)")
+            return False, (
+                "Запрос разрешения камеры не получил ответа от системы. "
+                "Разрешите камеру в настройках Android или выберите QR из галереи."
+            )
+        except Exception as exc:
+            msg = str(exc or "")
+            low = msg.lower()
+            log.warning("Ошибка PermissionHandler: %r", exc)
+            # Техническая недоступность сервиса (сервис ещё не привязан/не поддерживается ОС) —
+            # не мешаем попытке initialize(); явные отказы/ошибки разрешений блокируем.
+            if any(k in low for k in ("unsupported", "unknown control", "not registered",
+                                      "must be added to the page", "no page")):
+                return True, ""
+            return False, ("Не удалось проверить разрешение камеры: " + msg[:100]
+                           + ". Проверьте настройки или выберите QR из галереи.")
+
+    async def _initialize_camera_async(self, camera, status_ctrl=None, enable_audio=False,
+                                       resolution_preset=None, is_qr=False,
+                                       owner_check=None):
+        """Проверяет права и вызывает camera.initialize() ПОСЛЕ монтирования контрола.
+
+        camera_initialized становится True ТОЛЬКО после успешного завершения
+        await camera.initialize(). Любая ошибка/отказ прав гасит флаг и выводит
+        понятный текст в status_ctrl.
+        """
+        def _set_status(text):
+            if status_ctrl is not None:
+                try:
+                    status_ctrl.value = text
+                except Exception:
+                    pass
+                self._safe_update_widget(status_ctrl)
+            self._safe_page_update()
+
+        self.camera_initialized = False
+        if is_qr or camera is getattr(self, "_qr_camera_ctl", None):
+            self._qr_camera_initialized = False
+
+        try:
+            perm_ok, perm_msg = await self._ensure_camera_permission()
+        except Exception as exc:
+            log.exception("Проверка разрешения камеры упала: %r", exc)
+            perm_ok, perm_msg = False, "Ошибка проверки доступа к камере: " + str(exc)[:80]
+        if not perm_ok:
+            self.camera_initialized = False
+            if is_qr or camera is getattr(self, "_qr_camera_ctl", None):
+                self._qr_camera_initialized = False
+            _set_status(perm_msg or "Нет доступа к камере — разрешите камеру в настройках телефона")
+            return False
+
+        # Короткая пауза после page.update(), чтобы нативный PlatformView успел смонтироваться.
+        await asyncio.sleep(0.25)
+        if callable(owner_check) and not owner_check():
+            return False
+
+        try:
+            import flet_camera as fc
+            cameras = await asyncio.wait_for(camera.get_available_cameras(), timeout=8.0)
+            if not cameras:
+                raise RuntimeError("камера не найдена на устройстве")
+            back_enum = getattr(getattr(fc, "CameraLensDirection", None), "BACK", None)
+
+            def _is_back(d):
+                ld = d.get("lens_direction") if isinstance(d, dict) else getattr(d, "lens_direction", None)
+                if back_enum is not None and ld == back_enum:
+                    return True
+                return str(getattr(ld, "value", ld) or "").lower() == "back"
+
+            desc = next((d for d in cameras if _is_back(d)), cameras[0])
+            preset = resolution_preset
+            if preset is None:
+                preset = getattr(getattr(fc, "ResolutionPreset", None), "MEDIUM", None)
+
+            _set_status("Включаем камеру…")
+            try:
+                init_coro = camera.initialize(desc, preset, enable_audio=enable_audio)
+            except TypeError:
+                try:
+                    init_coro = camera.initialize(desc, preset)
+                except TypeError:
+                    init_coro = camera.initialize(desc)
+            await asyncio.wait_for(init_coro, timeout=20.0)
+        except asyncio.TimeoutError:
+            self.camera_initialized = False
+            if is_qr or camera is getattr(self, "_qr_camera_ctl", None):
+                self._qr_camera_initialized = False
+            log.error("Таймаут camera.initialize()")
+            _set_status("Камера не отвечает (таймаут). Закройте и откройте сканер заново или выберите QR из галереи.")
+            return False
+        except Exception as exc:
+            self.camera_initialized = False
+            if is_qr or camera is getattr(self, "_qr_camera_ctl", None):
+                self._qr_camera_initialized = False
+            log.error("camera.initialize failed: %r", exc)
+            traceback.print_exc()
+            _set_status("Ошибка камеры: " + self._human_camera_error(exc))
+            return False
+
+        if callable(owner_check) and not owner_check():
+            # Пользователь закрыл экран, пока инициализация шла — камера уже не нужна.
+            self.camera_initialized = False
+            self._qr_camera_initialized = False
+            self._schedule_coro(self._release_camera_async, camera)
+            return False
+
+        # Флаг переводится в True строго ПОСЛЕ успешного await camera.initialize().
+        self.camera_initialized = True
+        if is_qr or camera is getattr(self, "_qr_camera_ctl", None):
+            self._qr_camera_initialized = True
+        _set_status("Наведите камеру на QR-код друга…" if is_qr else "Камера готова")
+        return True
+
+    async def _camera_capture_bytes(self, camera):
+        """Делает снимок через take_picture() (или capture_image(), если метод так назван)."""
+        if camera is None:
+            raise RuntimeError("Камера не создана")
+        method = getattr(camera, "take_picture", None) or getattr(camera, "capture_image", None)
+        if not callable(method):
+            raise RuntimeError("Метод захвата кадра недоступен в flet-camera")
+        return await asyncio.wait_for(method(), timeout=8.0)
+
+    async def _release_camera_async(self, camera):
+        """Мягко останавливает потоки/превью камеры. Несуществующие методы пропускаются."""
+        for name in ("stop_image_stream", "pause_preview", "dispose", "close"):
+            meth = getattr(camera, name, None)
+            if not callable(meth):
+                continue
+            try:
+                res = meth()
+                if inspect.isawaitable(res):
+                    await asyncio.wait_for(res, timeout=3.0)
+            except Exception as exc:
+                log.debug("camera.%s during release failed: %r", name, exc)
+
     def _close_qr_scanner(self, e=None):
         self._qr_scanning_active = False
+        self.camera_initialized = False
+        self._qr_camera_initialized = False
+        self._qr_scan_busy = False
+        camera = getattr(self, "_qr_camera_ctl", None)
+        if camera is not None:
+            # Освобождаем камеру в фоне цикла страницы, не блокируя закрытие экрана.
+            self._schedule_coro(self._release_camera_async, camera)
         host = getattr(self, "_qr_camera_overlay", None)
         if host is not None:
             try:
-                self.page.overlay.remove(host)
-                self.page.update()
+                if host in self.page.overlay:
+                    self.page.overlay.remove(host)
             except Exception:
                 pass
+            self._safe_page_update()
         self._qr_camera_overlay = None
         self._qr_camera_ctl = None
+        self._qr_status_text = None
+        self._qr_scan_btn = None
+
+    async def _qr_scan_once(self, manual=False):
+        """Один захват кадра и попытка декодировать QR.
+
+        Строго блокируется, пока camera_initialized == False (фоновый цикл и кнопка).
+        """
+        if not getattr(self, "_qr_scanning_active", False):
+            return False
+        if not (getattr(self, "camera_initialized", False)
+                and getattr(self, "_qr_camera_initialized", False)):
+            if manual:
+                if self._qr_status_text is not None:
+                    self._qr_status_text.value = "Камера ещё не готова — подождите завершения инициализации…"
+                    self._safe_update_widget(self._qr_status_text)
+                    self._safe_page_update()
+            return False
+        if getattr(self, "_qr_scan_busy", False):
+            return False
+
+        self._qr_scan_busy = True
+        try:
+            data = await self._camera_capture_bytes(getattr(self, "_qr_camera_ctl", None))
+            try:
+                code = await asyncio.to_thread(self._decode_qr_from_bytes, data)
+            except Exception:
+                code = self._decode_qr_from_bytes(data)
+            if not getattr(self, "_qr_scanning_active", False):
+                return False
+            if code:
+                cam_to_stop = getattr(self, "_qr_camera_ctl", None)
+                self._close_qr_scanner()
+                if cam_to_stop is not None:
+                    try:
+                        await asyncio.wait_for(self._release_camera_async(cam_to_stop), timeout=4.0)
+                    except Exception as exc:
+                        log.debug("QR camera release after scan failed: %r", exc)
+                self.friend_code_draft = code
+                if self._friend_code_input is not None:
+                    try:
+                        self._friend_code_input.value = code
+                        self._safe_update_widget(self._friend_code_input)
+                    except Exception:
+                        pass
+                self.friends_hub_open = True
+                self.toast("QR-код считан — ищу друга…")
+                self._friend_send_request()
+                return True
+            if self._qr_status_text is not None:
+                self._qr_status_text.value = "QR пока не распознан — держите камеру ровнее и ближе к коду…"
+                self._safe_update_widget(self._qr_status_text)
+            return False
+        except asyncio.TimeoutError:
+            log.warning("Таймаут снимка камеры (take_picture)")
+            if self._qr_status_text is not None:
+                self._qr_status_text.value = "Камера долго отвечает — повторите снимок или выберите QR из галереи"
+                self._safe_update_widget(self._qr_status_text)
+            return False
+        except Exception as exc:
+            log.warning("QR scan take_picture failed: %r", exc)
+            traceback.print_exc()
+            if self._qr_status_text is not None:
+                self._qr_status_text.value = "Ошибка снимка: " + self._human_camera_error(exc)
+                self._safe_update_widget(self._qr_status_text)
+            return False
+        finally:
+            self._qr_scan_busy = False
+
+    def _qr_manual_scan(self, e=None):
+        """Кнопка «📸 Сканировать сейчас» — заблокирована, пока камера не инициализирована."""
+        if not (getattr(self, "camera_initialized", False)
+                and getattr(self, "_qr_camera_initialized", False)):
+            if self._qr_status_text is not None:
+                self._qr_status_text.value = "Камера ещё инициализируется — дождитесь статуса «Наведите камеру…»"
+                self._safe_update_widget(self._qr_status_text)
+                self._safe_page_update()
+            return False
+        self._schedule_coro(self._qr_scan_once, True)
+        return True
+
+    def _start_qr_auto_scan(self):
+        """Неблокирующий фоновый цикл авто-сканирования (запускается только после initialize)."""
+        if not getattr(self, "_qr_scanning_active", False):
+            return
+        if not getattr(self, "camera_initialized", False):
+            return
+
+        async def auto_scan_loop():
+            await asyncio.sleep(1.0)
+            while (getattr(self, "_qr_scanning_active", False)
+                   and getattr(self, "camera_initialized", False)
+                   and getattr(self, "_qr_camera_initialized", False)):
+                try:
+                    await self._qr_scan_once(False)
+                except Exception as exc:
+                    log.warning("auto_scan_loop iteration error: %r", exc)
+                await asyncio.sleep(1.2)
+
+        try:
+            self.page.run_task(auto_scan_loop)
+        except Exception as exc:
+            log.debug("auto_scan_loop не запущен: %r", exc)
 
     def _open_qr_scanner(self, e=None):
-        """Открывает камеру телефона/планшета для сканирования QR-кода друга."""
+        """Открывает камеру телефона/планшета для сканирования QR-кода друга.
+
+        Порядок строгий:
+        1) Camera добавляется в overlay страницы и вызывается page.update();
+        2) ПОСЛЕ монтирования запускается проверка разрешения и camera.initialize();
+        3) camera_initialized=True и кнопка «Сканировать сейчас» активируются только
+           после успешного await camera.initialize().
+        """
         try:
             import flet_camera as fc
         except Exception:
             self.toast("Камера недоступна — выберите QR из галереи")
             return
+
+        # Если прошлый сканер ещё открыт — аккуратно закрываем его перед новым.
+        if getattr(self, "_qr_camera_overlay", None) is not None:
+            self._close_qr_scanner()
+
         t = self._colors()
-        status = ft.Text("Наведите камеру на QR-код друга…", size=12, color=t["gold"])
+        status = ft.Text("Запрос разрешения и подготовка камеры…", size=12, color=t["gold"],
+                         text_align=ft.TextAlign.CENTER)
         try:
             camera = fc.Camera()
-            self._qr_camera_ctl = camera
         except Exception as exc:
             self.toast("Не удалось запустить камеру: " + str(exc)[:80])
             return
 
+        self._qr_camera_ctl = camera
+        self._qr_status_text = status
+        self.camera_initialized = False
+        self._qr_camera_initialized = False
         self._qr_scanning_active = True
+        self._qr_scan_busy = False
 
-        def on_decoded(code):
+        scan_btn = self._btn("📸 Сканировать сейчас", self._qr_manual_scan,
+                             tone="gold", height=42, expand=True)
+        scan_btn.disabled = True
+        scan_btn.opacity = 0.5
+        self._qr_scan_btn = scan_btn
+
+        def _open_gallery(e=None):
+            # Закрываем камеру и освобождаем ресурс параллельно с клиентским PickFiles.
             self._close_qr_scanner()
-            self.friend_code_draft = code
-            self.toast("QR-код считан — отправляю заявку…")
-            self._friend_send_request()
-
-        async def scan_once(e=None):
-            if not getattr(self, "_qr_scanning_active", False):
-                return
-            try:
-                data = await camera.take_picture()
-                code = self._decode_qr_from_bytes(data)
-                if code:
-                    on_decoded(code)
-                    return
-                status.value = "QR пока не распознан — держите камеру ровнее…"
-                try:
-                    status.update()
-                except Exception:
-                    pass
-            except Exception as exc:
-                status.value = "Ожидание камеры: " + str(exc)[:70]
-                try:
-                    status.update()
-                except Exception:
-                    pass
-
-        async def auto_scan_loop():
-            await asyncio.sleep(1.0)
-            while getattr(self, "_qr_scanning_active", False):
-                await scan_once()
-                await asyncio.sleep(1.1)
 
         host = ft.Container(
             left=0, top=0, right=0, bottom=0, bgcolor="#070506",
@@ -3361,21 +3844,53 @@ class NocturneApp:
                 ),
                 status,
                 ft.Row([
-                    self._btn("📸 Сканировать сейчас", scan_once,
-                              tone="gold", height=42, expand=True),
+                    scan_btn,
                     self._btn("🖼 Из галереи",
+                              on_click=_open_gallery,
                               action=self._pick_action("qr_image"),
                               tone="plain", height=42, expand=True),
                 ], spacing=8),
             ], spacing=10),
         )
         self._qr_camera_overlay = host
+
+        # Шаг 1: монтируем контрол Camera на страницу и отправляем обновление клиенту.
         try:
             self.page.overlay.append(host)
-            self.page.update()
-            self.page.run_task(auto_scan_loop)
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("Не удалось добавить overlay сканера: %r", exc)
+        self._safe_page_update()
+
+        # Шаг 2: ТОЛЬКО после монтирования запрашиваем разрешение и инициализируем камеру.
+        async def init_qr_camera():
+            preset = getattr(getattr(fc, "ResolutionPreset", None), "MEDIUM", None)
+            ok = await self._initialize_camera_async(
+                camera, status_ctrl=status, enable_audio=False,
+                resolution_preset=preset, is_qr=True,
+                owner_check=lambda: (
+                    self._qr_camera_overlay is host
+                    and self._qr_camera_ctl is camera
+                    and getattr(self, "_qr_scanning_active", False)
+                ),
+            )
+            if ok and self._qr_camera_overlay is host and self.camera_initialized:
+                if self._qr_scan_btn is not None:
+                    self._qr_scan_btn.disabled = False
+                    self._qr_scan_btn.opacity = 1.0
+                    self._safe_update_widget(self._qr_scan_btn)
+                self._safe_page_update()
+                self._start_qr_auto_scan()
+            else:
+                # При отказе в разрешении или ошибке инициализации кнопка остаётся заблокированной.
+                self.camera_initialized = False
+                self._qr_camera_initialized = False
+                if self._qr_scan_btn is not None:
+                    self._qr_scan_btn.disabled = True
+                    self._qr_scan_btn.opacity = 0.5
+                    self._safe_update_widget(self._qr_scan_btn)
+                self._safe_page_update()
+
+        self._schedule_coro(init_qr_camera)
 
     def _friend_toggle_hub(self, e=None):
         self.friends_hub_open = not getattr(self, "friends_hub_open", False)
@@ -3440,10 +3955,22 @@ class NocturneApp:
 
     def _friend_on_code_change(self, e):
         self.friend_code_draft = str(getattr(e.control, "value", "") or "")
+        if not self.friend_searching and (self.friend_lookup_result or self.friend_lookup_status):
+            self.friend_lookup_result = None
+            self.friend_lookup_status = ""
+            self._refresh_friend_search_ui()
 
     def _friend_submit_invite(self, code):
         summary = friends_mod.invite_summary(code)
         if not summary:
+            self.friend_searching = False
+            self.friend_lookup_status = "Неверный код приглашения"
+            self.friend_lookup_result = {
+                "found": False,
+                "message": "Неверный код приглашения",
+                "detail": "Проверьте код NCT-XXXX-XXXX или скопируйте полный код NOCTURNE-FRIEND-… целиком.",
+            }
+            self._refresh_friend_search_ui()
             self.toast("Неверный код приглашения")
             return
         try:
@@ -3460,10 +3987,21 @@ class NocturneApp:
             friends_mod.save_state(st)
             duplicate = bool(env.get("_recent_duplicate"))
             self.friend_code_draft = ""
+            if self._friend_code_input is not None:
+                try:
+                    self._friend_code_input.value = ""
+                except Exception:
+                    pass
             if duplicate:
+                self.friend_lookup_status = "Заявка уже отправлялась этому пользователю"
+                self.friend_lookup_result = None
+                self._refresh_friend_search_ui()
                 self.toast("Заявка уже отправляется — дождитесь ответа")
                 self.request_redraw(force=True)
                 return
+            self.friend_lookup_status = "✓ Заявка создана — отправляю другу…"
+            self.friend_lookup_result = None
+            self._refresh_friend_search_ui()
             self.toast("Заявка создана — отправляю…")
 
             def deliver():
@@ -3473,44 +4011,273 @@ class NocturneApp:
                     addrs.append(rel_fallback)
                 for base in addrs:
                     try:
-                        sync_mod.deliver_friend_request(base, env, timeout=6)
+                        res = sync_mod.deliver_friend_request(base, env, timeout=6)
+                        if isinstance(res, dict) and res.get("ok") is False:
+                            continue
+                        self.friend_lookup_status = "✓ Заявка в друзья доставлена!"
+                        self._ui_call(self._refresh_friend_search_ui)
                         self._toast_bg("✓ Заявка в друзья доставлена!")
                         return
                     except Exception:
                         continue
-                self._toast_bg("✗ Не удалось доставить заявку — проверьте интернет")
+                self.friend_lookup_status = "Заявка сохранена, доставка через интернет повторится при подключении"
+                self._ui_call(self._refresh_friend_search_ui)
+                self._toast_bg("✗ Не удалось доставить заявку напрямую — проверьте интернет")
 
-            import threading
             threading.Thread(target=deliver, daemon=True).start()
             self.request_redraw(force=True)
         except ValueError as exc:
             # ожидаемые бизнес-отказы (свой код, неверные данные)
+            self.friend_lookup_status = str(exc)[:140]
+            self.friend_lookup_result = {"found": False, "message": str(exc)[:140]}
+            self._refresh_friend_search_ui()
             self.toast(str(exc)[:120])
         except Exception as exc:
+            log.error("friend invite create failed: %r", exc)
+            traceback.print_exc()
+            self.friend_lookup_status = "Не удалось создать заявку"
+            self.friend_lookup_result = {
+                "found": False,
+                "message": "Не удалось создать заявку",
+                "detail": str(exc)[:140],
+            }
+            self._refresh_friend_search_ui()
             self.toast("Не удалось создать заявку: " + str(exc)[:80])
+
+    def _lookup_friend_network(self, short_id):
+        """Сетевой вызов ядра (выполняется в фоновом потоке через asyncio.to_thread)."""
+        return sync_mod.lookup_friend_by_short_id(short_id)
+
+    async def _friend_lookup_async(self, short_id):
+        """Асинхронный поиск друга по короткому ID с таймаутом, логированием и finally.
+
+        Результат («найден» с карточкой профиля или «не найден» / ошибка) всегда
+        отрисовывается в контейнере результата и подтверждается page.update().
+        Флаг friend_searching гарантированно сбрасывается в блоке finally.
+        """
+        self.friend_searching = True
+        if not self.friend_lookup_status:
+            self.friend_lookup_status = f"Поиск {short_id} в сети…"
+        self._refresh_friend_search_ui()
+        try:
+            found = await asyncio.wait_for(
+                asyncio.to_thread(self._lookup_friend_network, short_id),
+                timeout=FRIEND_LOOKUP_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            log.error("Поиск друга %s превысил таймаут %.1fс", short_id, FRIEND_LOOKUP_TIMEOUT)
+            traceback.print_exc()
+            self.friend_lookup_status = f"Поиск {short_id}: время ожидания истекло"
+            self.friend_lookup_result = {
+                "found": False, "short_id": short_id,
+                "message": f"Поиск {short_id} занял слишком много времени",
+                "detail": "Проверьте подключение к интернету или отправьте полный код NOCTURNE-FRIEND-…",
+            }
+        except Exception as exc:
+            log.exception("Поиск друга %s завершился исключением", short_id)
+            traceback.print_exc()
+            self.friend_lookup_status = f"Ошибка поиска {short_id}"
+            self.friend_lookup_result = {
+                "found": False, "short_id": short_id,
+                "message": f"Ошибка при поиске {short_id}: {str(exc)[:90]}",
+                "detail": "Попробуйте ещё раз, проверьте интернет или используйте полный код приглашения.",
+            }
+        else:
+            if isinstance(found, dict) and found.get("error") == "self":
+                self.friend_lookup_status = "Это ваш собственный Nocturne ID"
+                self.friend_lookup_result = {
+                    "found": False, "short_id": short_id,
+                    "message": "Это ваш собственный Nocturne ID",
+                    "detail": "Нельзя добавить себя в друзья — введите код другого пользователя.",
+                }
+            elif isinstance(found, dict) and found.get("code"):
+                name = str(found.get("name") or "Пользователь Nocturne").strip() or "Пользователь Nocturne"
+                sid = str(found.get("short_id") or short_id)
+                self.friend_lookup_status = f"✓ Найден пользователь: {name} ({sid})"
+                self.friend_lookup_result = {
+                    "found": True, "name": name, "short_id": sid,
+                    "code": str(found["code"]),
+                    "addresses": list(found.get("addresses") or []),
+                }
+                self.toast(f"Найден {name} ({sid})")
+            else:
+                self.friend_lookup_status = f"Пользователь {short_id} не найден"
+                self.friend_lookup_result = {
+                    "found": False, "short_id": short_id,
+                    "message": f"Пользователь {short_id} не найден в сети",
+                    "detail": (
+                        "Проверьте правильность кода, интернет на обоих телефонах и что у друга "
+                        "открыто приложение Nocturne. Если вы не в одной Wi-Fi сети — попросите "
+                        "полный код NOCTURNE-FRIEND-… или QR."
+                    ),
+                }
+        finally:
+            # Гарантированный сброс статуса «поиск идёт» и отрисовка итога в UI страницы.
+            self.friend_searching = False
+            self._refresh_friend_search_ui()
+
+    def _friend_result_content(self):
+        t = self._colors()
+        if self.friend_searching and not self.friend_lookup_result:
+            return ft.Container(
+                content=ft.Row([
+                    ft.ProgressRing(width=16, height=16, color=t["gold"]),
+                    ft.Text(self.friend_lookup_status or f"Поиск идёт…",
+                            size=11, color=t["gold"], expand=True),
+                ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                padding=10, border_radius=12,
+                bgcolor=hexrgba(t["panel2"], 0.65),
+                border=ft.Border.all(1, hexrgba(t["gold"], 0.25)),
+            )
+        res = self.friend_lookup_result
+        if res and res.get("found") and res.get("code"):
+            name = str(res.get("name") or "Пользователь Nocturne")
+            sid = str(res.get("short_id") or "")
+            code = str(res["code"])
+            return ft.Container(
+                content=ft.Column([
+                    ft.Row([
+                        ft.Container(
+                            content=ft.Icon(ft.Icons.PERSON, size=20, color=t["gold"]),
+                            width=38, height=38, border_radius=19,
+                            bgcolor=hexrgba(t["gold"], 0.14),
+                            alignment=ft.Alignment(0, 0),
+                        ),
+                        ft.Column([
+                            ft.Text(name, size=13, weight=ft.FontWeight.W_700,
+                                    color=t["bone"], max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS),
+                            ft.Text(sid, size=11, color=t["gold"], selectable=True),
+                        ], spacing=2, expand=True),
+                    ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    ft.Text("Пользователь найден. Нажмите «Отправить заявку», чтобы добавить его в друзья.",
+                            size=10, color=t["ash"]),
+                    self._btn("Отправить заявку",
+                              lambda e, c=code: self._friend_submit_invite(c),
+                              tone="gold", height=34, text_size=11),
+                ], spacing=6),
+                padding=10, border_radius=12,
+                bgcolor=hexrgba(t["panel2"], 0.85),
+                border=ft.Border.all(1, hexrgba(t["gold"], 0.45)),
+            )
+        if res:
+            msg = str(res.get("message") or "Пользователь не найден")
+            detail = str(res.get("detail") or "")
+            rows = [ft.Text(msg, size=11, weight=ft.FontWeight.W_600,
+                            color=t["bone"], selectable=True)]
+            if detail:
+                rows.append(ft.Text(detail, size=10, color=t["ash"]))
+            return ft.Container(
+                content=ft.Column(rows, spacing=4),
+                padding=10, border_radius=12,
+                bgcolor=hexrgba(t["panel2"], 0.7),
+                border=ft.Border.all(1, hexrgba(DANGER, 0.38)),
+            )
+        if self.friend_lookup_status:
+            return ft.Container(
+                content=ft.Text(self.friend_lookup_status, size=11, color=t["gold"]),
+                padding=8, border_radius=10,
+                bgcolor=hexrgba(t["panel2"], 0.5),
+            )
+        return None
+
+    def _refresh_friend_search_ui(self):
+        """Обновляет виджеты статуса/результата и вызывает page.update() страницы."""
+        t = self._colors()
+        lbl = getattr(self, "_friend_status_lbl", None)
+        if lbl is not None:
+            try:
+                lbl.value = self.friend_lookup_status or ""
+                lbl.visible = bool(self.friend_lookup_status)
+                lbl.color = t["gold"]
+            except Exception:
+                pass
+            self._safe_update_widget(lbl)
+
+        box = getattr(self, "_friend_result_box", None)
+        if box is not None:
+            try:
+                content = self._friend_result_content()
+                box.content = content
+                box.visible = content is not None
+            except Exception as exc:
+                log.warning("Не удалось обновить контейнер результата поиска: %r", exc)
+            self._safe_update_widget(box)
+
+        btn = getattr(self, "_friend_search_btn", None)
+        if btn is not None:
+            try:
+                btn.disabled = bool(self.friend_searching)
+                btn.opacity = 0.6 if self.friend_searching else 1.0
+            except Exception:
+                pass
+            self._safe_update_widget(btn)
+
+        txt = getattr(self, "_friend_search_btn_text", None)
+        if txt is not None:
+            try:
+                txt.value = "Поиск идёт…" if self.friend_searching else "Отправить заявку"
+            except Exception:
+                pass
+            self._safe_update_widget(txt)
+
+        self._safe_page_update()
 
     def _friend_send_request(self, e=None):
         raw = (self.friend_code_draft or "").strip()
-        short_id = friends_mod.normalize_short_id(raw)
-        if short_id:
-            if short_id == friends_mod.my_short_id():
-                self.toast("Это ваш собственный Nocturne ID")
-                return
-            self.toast(f"Поиск {short_id}…")
-            import threading
-            def lookup_and_send():
-                try:
-                    found = sync_mod.lookup_friend_by_short_id(short_id)
-                except Exception:
-                    found = None
-                if not found or not found.get("code"):
-                    self._toast_bg(f"{short_id} не найден в сети — используйте длинный код")
-                    return
-                # возврат в UI-поток: submit трогает контролы и запускает доставку
-                self._ui_call(self._friend_submit_invite, found["code"])
-            threading.Thread(target=lookup_and_send, daemon=True).start()
+        if not raw:
+            self.friend_searching = False
+            self.friend_lookup_status = "Введите Nocturne ID или код приглашения"
+            self.friend_lookup_result = {
+                "found": False,
+                "message": "Пустой код друга",
+                "detail": "Введите NCT-XXXX-XXXX или полный код NOCTURNE-FRIEND-… — либо отсканируйте QR.",
+            }
+            self._refresh_friend_search_ui()
+            self.toast("Введите Nocturne ID или код приглашения")
             return
-        self._friend_submit_invite(raw)
+
+        short_id = friends_mod.normalize_short_id(raw)
+        if not short_id:
+            self._friend_submit_invite(raw)
+            return
+
+        try:
+            own_id = friends_mod.my_short_id()
+        except Exception:
+            own_id = ""
+        if short_id == own_id:
+            self.friend_searching = False
+            self.friend_lookup_status = "Это ваш собственный Nocturne ID"
+            self.friend_lookup_result = {
+                "found": False, "short_id": short_id,
+                "message": "Это ваш собственный Nocturne ID",
+                "detail": "Введите код другого пользователя — нельзя добавить себя в друзья.",
+            }
+            self._refresh_friend_search_ui()
+            self.toast("Это ваш собственный Nocturne ID")
+            return
+
+        if getattr(self, "friend_searching", False):
+            return  # защита от повторного нажатия, пока идёт поиск
+
+        self.friend_code_draft = short_id
+        if self._friend_code_input is not None:
+            try:
+                self._friend_code_input.value = short_id
+            except Exception:
+                pass
+        self.friend_searching = True
+        self.friend_lookup_status = f"Поиск {short_id} идёт… (локальная сеть и интернет)"
+        self.friend_lookup_result = None
+        if self._friend_result_box is None:
+            self.friends_hub_open = True
+            self.request_redraw(force=True)
+        self._refresh_friend_search_ui()
+        self.toast(f"Поиск {short_id}…")
+
+        # Асинхронный поиск с таймаутом и гарантированным сбросом загрузки в finally.
+        self._schedule_coro(self._friend_lookup_async, short_id)
 
     def _friend_accept(self, rid, e=None):
         try:
@@ -3614,10 +4381,40 @@ class NocturneApp:
             ], spacing=6),
             self._input(value=self.friend_code_draft,
                         placeholder="NCT-XXXX-XXXX или NOCTURNE-FRIEND-…",
-                        on_change=self._friend_on_code_change, height=40, text_size=10),
+                        on_change=self._friend_on_code_change,
+                        on_submit=self._friend_send_request, height=40, text_size=10),
             self._btn("Отправить заявку", self._friend_send_request, tone="primary",
                       height=36, text_size=11),
         ]
+        code_input = blocks[-2]
+        search_btn = blocks[-1]
+        try:
+            code_input.on_change = self._friend_on_code_change
+        except Exception:
+            pass
+        self._friend_code_input = code_input
+        self._friend_search_btn = search_btn
+        search_btn.disabled = bool(self.friend_searching)
+        search_btn.opacity = 0.6 if self.friend_searching else 1.0
+        btn_txt = None
+        try:
+            for item in reversed(getattr(search_btn.content, "controls", []) or []):
+                if isinstance(item, ft.Text):
+                    btn_txt = item
+                    break
+        except Exception:
+            btn_txt = None
+        if btn_txt is not None and self.friend_searching:
+            btn_txt.value = "Поиск идёт…"
+        self._friend_search_btn_text = btn_txt
+
+        self._friend_status_lbl = ft.Text(
+            self.friend_lookup_status or "", size=11, color=t["gold"],
+            weight=ft.FontWeight.W_600, visible=bool(self.friend_lookup_status))
+        _initial_result = self._friend_result_content()
+        self._friend_result_box = ft.Container(
+            content=_initial_result, visible=_initial_result is not None)
+        blocks.extend([self._friend_status_lbl, self._friend_result_box])
         if incoming:
             blocks.append(ft.Text(f"Входящие заявки ({len(incoming)})", size=11,
                                   weight=ft.FontWeight.W_700, color=t["gold"]))
@@ -4857,12 +5654,28 @@ class NocturneApp:
             self.request_redraw(force=True)
         elif channel == "qr_image":
             code = self._decode_qr_from_file(img)
+            self.friends_hub_open = True
             if not code:
+                self.friend_searching = False
+                self.friend_lookup_status = "QR-код на выбранном фото не найден"
+                self.friend_lookup_result = {
+                    "found": False,
+                    "message": "На изображении не найден QR-код",
+                    "detail": "Выберите чёткое фото QR целиком или введите код NCT-XXXX-XXXX вручную.",
+                }
+                self._refresh_friend_search_ui()
                 self.toast("QR-код на изображении не найден")
+                self.request_redraw(force=True)
                 return
             self.friend_code_draft = code
+            if self._friend_code_input is not None:
+                try:
+                    self._friend_code_input.value = code
+                except Exception:
+                    pass
             self.toast("QR-код распознан!")
             self._friend_send_request()
+            self.request_redraw(force=True)
 
     async def _pick_with_timeout(self, channel, **overrides):
         """Императивный вызов с широким лимитом (десктоп/программный сценарий).
@@ -6066,23 +6879,74 @@ class NocturneApp:
                 pass
 
     def _ui_call(self, fn, *args):
-        """Выполнить синхронный UI-код в главном потоке Flet.
+        """Выполнить синхронный UI-код в контексте страницы Flet.
 
-        Сетевые worker-потоки не должны напрямую трогать контролы/page:
-        планируем корутину в событийном цикле; если цикл недоступен (тесты),
-        выполняем сразу как обычный вызов."""
+        Планируем корутину через page.run_task; если page.run_task в окружении
+        является заглушкой и не выполнила корутину, выполняем fn сразу.
+        Исключения логируются в stderr/logcat (не пропадают молча).
+        """
+        done = threading.Event()
+
         async def _runner():
             try:
                 fn(*args)
-            except Exception:
-                pass
+            except Exception as exc:
+                log.error("UI callback failed: %r", exc)
+                traceback.print_exc()
+            finally:
+                done.set()
+
+        fut = None
         try:
-            self.page.run_task(_runner)
+            fut = self.page.run_task(_runner)
         except Exception:
+            fut = None
+        if fut is not None and hasattr(fut, "add_done_callback"):
+            return fut
+        if not done.is_set():
             try:
                 fn(*args)
-            except Exception:
-                pass
+            except Exception as exc:
+                log.error("UI callback failed: %r", exc)
+                traceback.print_exc()
+        return None
+
+    def _schedule_coro(self, coro_fn, *args):
+        """Запускает корутину на цикле страницы через page.run_task(coro_fn, *args).
+
+        В реальном приложении page.run_task возвращает Future и выполняет задачу
+        в event loop страницы (не блокируя UI). Если run_task — заглушка теста,
+        выполняет корутину синхронно (при отсутствии активного цикла в потоке) или
+        в фоновом потоке. Все исключения логируются и печатаются в stderr.
+        """
+        done = threading.Event()
+
+        async def _wrapped():
+            try:
+                await coro_fn(*args)
+            except Exception as exc:
+                log.error("async task %s failed: %r", getattr(coro_fn, "__name__", coro_fn), exc)
+                traceback.print_exc()
+            finally:
+                done.set()
+
+        fut = None
+        try:
+            fut = self.page.run_task(_wrapped)
+        except Exception:
+            fut = None
+        if fut is not None and hasattr(fut, "add_done_callback"):
+            return fut
+        if done.is_set():
+            return None
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None:
+            return loop.create_task(_wrapped())
+        asyncio.run(_wrapped())
+        return None
 
     def _start_sync_client(self):
         cfg = sync_mod.load_config()

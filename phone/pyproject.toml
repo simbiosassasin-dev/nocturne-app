@@ -10,6 +10,7 @@ dependencies = [
     # (media_kit, camera) подтягиваются при flet build apk.
     "flet-video==1.2.0",
     "flet-camera==1.2.0",
+    "flet-permission-handler==1.2.0",
     # Сжатие фото историй/постов в core/feed.py. Flet/serious_python находит
     # Android-wheels Pillow на https://pypi.flet.dev (cp314, arm64-v8a и др.).
     # На случай отсутствия/сбоя нативного Pillow в core/feed.py есть fallback

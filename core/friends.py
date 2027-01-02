@@ -23,6 +23,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import struct
 import time
 import uuid
@@ -225,19 +226,40 @@ def my_short_id():
     return node_to_short_id(my_node_id())
 
 
+_SHORT_HOMOGLYPHS = str.maketrans({
+    "С": "C", "с": "C", "Т": "T", "т": "T", "К": "K", "к": "K",
+    "Е": "E", "е": "E", "А": "A", "а": "A", "В": "B", "в": "B",
+    "Н": "H", "н": "H", "М": "M", "м": "M", "Р": "P", "р": "P",
+    "Х": "X", "х": "X",
+})
+
+
 def normalize_short_id(text):
-    """Нормализует ввод в формат NCT-XXXX-XXXX или возвращает '' если это не короткий ID."""
-    s = str(text or "").strip().upper().replace(" ", "").replace("_", "-")
-    if not s or "NOCTURNE-FRIEND" in s or "://" in s or len(s) > 20:
+    """Нормализует ввод в формат NCT-XXXX-XXXX или возвращает '' если это не короткий ID.
+
+    Поддерживает пробелы по краям, нижний/верхний регистр, дефисы, пробелы и
+    подчёркивания между группами, префикс ``NCT`` с разделителем и без него
+    (``NCT-WTKD-LJZD``, ``nctwtkdljzd``, ``wtkd_ljzd``). Недопустимые символы
+    (например ``0``/``O``/``1``/``I`` вне алфавита) не выкидываются молча,
+    а приводят к пустому результату, чтобы опечатка не превратилась в чужой ID.
+    """
+    s = str(text or "").strip().upper()
+    if not s or "NOCTURNE-FRIEND" in s or "://" in s or len(s) > 24:
         return ""
+    s = s.translate(_SHORT_HOMOGLYPHS)
+    s = re.sub(r"[\s_]+", "-", s)
+    s = re.sub(r"-+", "-", s).strip("-")
     if s.startswith("NCT-"):
-        s = s[4:]
-    elif s.startswith("NCT") and len(s) in (8, 9):
-        s = s[3:]
-    clean = "".join(ch for ch in s if ch in _SHORT_ALPHABET)
-    if len(clean) != 8:
+        body = s[4:]
+    elif s.startswith("NCT") and len(s) in (11, 12):
+        # Слитный ввод без разделителя после префикса: NCT + XXXXXXXX / NCT + XXXX-XXXX.
+        body = s[3:].lstrip("-")
+    else:
+        body = s
+    compact = body.replace("-", "")
+    if len(compact) != 8 or any(ch not in _SHORT_ALPHABET for ch in compact):
         return ""
-    return f"{SHORT_ID_PREFIX}{clean[:4]}-{clean[4:]}"
+    return f"{SHORT_ID_PREFIX}{compact[:4]}-{compact[4:]}"
 
 
 
