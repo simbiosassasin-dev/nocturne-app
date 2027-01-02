@@ -5,6 +5,7 @@
 выбор стикеров — в desktop/sticker_ui.py. Всё состояние локально
 в ~/.local/share/nocturne/profile.json.
 """
+import json
 import os
 import time
 import uuid
@@ -371,6 +372,86 @@ class BadgeButton(QPushButton):
             return
         if self._url:
             QDesktopServices.openUrl(QUrl(self._url))
+
+
+class AgentDialog(QDialog):
+    """Локальная диагностика и помощь от встроенного Агента (без утечки данных)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("🛡 Агент-диагност Nocturne")
+        self.setMinimumWidth(640)
+        root = QVBoxLayout(self)
+        root.setSpacing(8)
+
+        root.addWidget(label("ЧТО ПОШЛО НЕ ТАК?", "gold"))
+        self.desc = QTextEdit()
+        self.desc.setPlaceholderText(
+            "Опишите проблему: что нажали, что ожидали и что получилось. "
+            "Личные данные указывать не нужно — отчёт будет обезличен.")
+        self.desc.setFixedHeight(110)
+        root.addWidget(self.desc)
+
+        self.chk_report = QCheckBox("Приложить обезличенный технический отчёт (рекомендуется)")
+        self.chk_report.setChecked(True)
+        root.addWidget(self.chk_report)
+
+        btns = QHBoxLayout()
+        self.btn_preview = QPushButton("Предпросмотр отчёта")
+        self.btn_preview.setObjectName("chip")
+        self.btn_preview.clicked.connect(self._preview)
+        btns.addWidget(self.btn_preview)
+        self.btn_check = QPushButton("Проверить и отправить")
+        self.btn_check.setObjectName("primary")
+        self.btn_check.clicked.connect(self._run)
+        btns.addWidget(self.btn_check)
+        btns.addStretch(1)
+        close = QPushButton("Закрыть")
+        close.clicked.connect(self.accept)
+        btns.addWidget(close)
+        root.addLayout(btns)
+
+        root.addWidget(label("ОТВЕТ АГЕНТА", "gold"))
+        self.result = QTextEdit()
+        self.result.setReadOnly(True)
+        self.result.setPlaceholderText("Здесь появится совет или номер тикета…")
+        self.result.setMinimumHeight(220)
+        root.addWidget(self.result)
+
+    def _preview(self):
+        try:
+            from core import watchdog as watchdog_mod
+            diag = watchdog_mod.collect_diagnostics(include_network=True, include_logs=True)
+            # Показываем уже санитизированный снимок (в нём нет личных полей).
+            self.result.setPlainText(json.dumps(diag, ensure_ascii=False, indent=2))
+        except Exception as exc:
+            self.result.setPlainText("Не удалось собрать отчёт: " + str(exc)[:200])
+
+    def _run(self):
+        try:
+            from core import watchdog as watchdog_mod
+        except Exception as exc:
+            self.result.setPlainText("Модуль диагностики недоступен: " + str(exc)[:200])
+            return
+        desc = self.desc.toPlainText().strip()
+        self.result.setPlainText("Проверяю локальные логи и состояние…")
+        QApplication.processEvents()
+        try:
+            res = watchdog_mod.diagnose_issue(desc, include_diagnostics=self.chk_report.isChecked())
+        except Exception as exc:
+            self.result.setPlainText("Ошибка диагностики: " + str(exc)[:300])
+            return
+        lines = [str(res.get("message") or "Готово.")]
+        if res.get("ticket_id"):
+            lines.append("")
+            lines.append(f"Номер тикета: {res['ticket_id']} (сохранён локально в diagnostics/)")
+        if self.chk_report.isChecked() and isinstance(res.get("diagnostics"), dict):
+            d = res["diagnostics"]
+            app = d.get("app") or {}
+            net = d.get("network") or {}
+            lines.append("")
+            lines.append(f"Платформа: {app.get('platform')} · версия: {app.get('version')} · сеть: {'онлайн' if net.get('online') else 'офлайн/ограничена'}")
+        self.result.setPlainText("\n".join(lines))
 
 
 class BadgesDialog(QDialog):
@@ -1072,6 +1153,11 @@ class ProfilePage(BasePage):
         edits2.setSpacing(6)
         edits2.addWidget(self.btn_emblem)
         edits2.addWidget(self.btn_badges)
+        self.btn_agent = QPushButton("🛡 Сообщить Агенту")
+        self.btn_agent.setObjectName("chip")
+        self.btn_agent.setToolTip("Сообщить Агенту: локальная диагностика и помощь")
+        self.btn_agent.clicked.connect(self.open_agent_dialog)
+        edits2.addWidget(self.btn_agent)
         edits2.addStretch(1)
         info.addLayout(edits2)
         row.addLayout(info, 1)
@@ -1463,6 +1549,10 @@ class ProfilePage(BasePage):
 
     def open_badges_editor(self):
         dlg = BadgesDialog(self, self.window() or self)
+        dlg.exec()
+
+    def open_agent_dialog(self):
+        dlg = AgentDialog(self.window() or self)
         dlg.exec()
 
     def resizeEvent(self, ev):

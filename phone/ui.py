@@ -286,6 +286,11 @@ class NocturneApp:
         self.sticker_picker_target = None   # "feed" | "story" | None
         self.sticker_picker_tab = "hollow_smile_solo"
         self._story_overlay = None          # ft.Container в page.overlay (реальное приложение)
+        self.watchdog_open = False          # Профиль → «🛡 Агент-диагност»
+        self._wd_desc = ""
+        self._wd_attach = True
+        self._wd_result = ""
+        self._wd_ticket = None
         self._phone_metrics = layout_mod.phone_metrics(getattr(page, "width", 0) or 0)
         # Имя/Фамилия профиля (сохраняются через profile_cards.save_name)
         _prof = store.load_profile()
@@ -3741,7 +3746,90 @@ class NocturneApp:
             out.append(self._group_form())
         if self.group_view:
             out.append(self._group_view_ui())
+        if getattr(self, "watchdog_open", False):
+            out.append(self._watchdog_panel())
         return out
+
+    # --- Агент-диагност (локальная диагностика без утечек) ---
+
+    def _toggle_watchdog(self, e=None):
+        self.watchdog_open = not getattr(self, "watchdog_open", False)
+        if self.watchdog_open:
+            self.profile_section = "profile"
+        self.redraw()
+
+    def _wd_preview(self, e=None):
+        try:
+            from core import watchdog as watchdog_mod
+            diag = watchdog_mod.collect_diagnostics(include_network=True, include_logs=True)
+            import json as _json
+            self._wd_result = _json.dumps(diag, ensure_ascii=False, indent=2)[:6000]
+            self._wd_ticket = None
+        except Exception as exc:
+            self._wd_result = "Не удалось собрать отчёт: " + str(exc)[:160]
+        self.redraw()
+
+    def _wd_run(self, e=None):
+        try:
+            from core import watchdog as watchdog_mod
+        except Exception as exc:
+            self._wd_result = "Модуль диагностики недоступен: " + str(exc)[:160]
+            self.redraw()
+            return
+        desc = str(getattr(self, "_wd_desc", "") or "").strip()
+        try:
+            res = watchdog_mod.diagnose_issue(
+                desc, include_diagnostics=bool(getattr(self, "_wd_attach", True)))
+        except Exception as exc:
+            self._wd_result = "Ошибка диагностики: " + str(exc)[:200]
+            self._wd_ticket = None
+            self.redraw()
+            return
+        msg = str(res.get("message") or "Готово.")
+        tid = res.get("ticket_id")
+        if tid:
+            msg += f"\n\nНомер тикета: {tid} (сохранён локально в diagnostics/)"
+        self._wd_ticket = tid
+        self._wd_result = msg
+        self.redraw()
+
+    def _watchdog_panel(self):
+        t = self._colors()
+        result_txt = str(getattr(self, "_wd_result", "") or "")
+        children = [
+            self._section("🛡 Агент-диагност",
+                          trailing=self._btn("✕", lambda e: (setattr(self, "watchdog_open", False), self.redraw()),
+                                             tone="muted", height=30, width=36, text_size=13)),
+            self._muted("Что пошло не так? Опиши шаги — имена, ссылки и коды будут скрыты.",
+                        size=11, max_lines=2),
+            ft.TextField(
+                value=str(getattr(self, "_wd_desc", "") or ""),
+                multiline=True, min_lines=3, max_lines=6,
+                hint_text="Что пошло не так?",
+                text_size=13, color=t["bone"],
+                on_change=lambda e: setattr(self, "_wd_desc", str(e.control.value or "")[:1000]),
+            ),
+            ft.Checkbox(
+                label="Приложить обезличенный технический отчёт",
+                value=bool(getattr(self, "_wd_attach", True)),
+                on_change=lambda e: setattr(self, "_wd_attach", bool(e.control.value)),
+            ),
+            ft.Row([
+                self._btn("Предпросмотр", self._wd_preview, tone="plain",
+                          height=40, expand=True, text_size=11),
+                self._btn("Проверить", self._wd_run, tone="primary",
+                          height=40, expand=True, text_size=12),
+            ], spacing=8),
+        ]
+        if result_txt:
+            children.append(ft.Container(
+                content=ft.Text(result_txt, size=12, color=t["bone"], selectable=True),
+                padding=10, border_radius=10,
+                bgcolor=hexrgba(t["panel2"], 0.78),
+                border=ft.Border.all(1, hexrgba(t["gold"], 0.25)),
+            ))
+        return self._card(ft.Column(children, spacing=10), pad=14,
+                          highlight=bool(getattr(self, "_wd_ticket", None)))
 
     def _inline_empty(self, glyph, text):
         """Компактная пустая подсказка внутри карточки."""
@@ -4237,6 +4325,18 @@ class NocturneApp:
         if getattr(self, "badges_editor_open", False):
             badge_children.append(self._badges_editor_panel())
         out.append(self._card(ft.Column(badge_children, spacing=8), pad=14))
+
+        # Агент-диагност: локальная проверка, без отправки приватных данных.
+        out.append(self._card(ft.Column([
+            self._section("Агент-диагност"),
+            ft.Text("🛡 Агент-диагност", size=14, weight=ft.FontWeight.W_700,
+                    color=t["bone"], max_lines=1),
+            self._muted(
+                "Поможет разобраться с ошибкой локально. Личные данные (имена, чаты, коды) "
+                "маскируются и никуда не отправляются.", size=11, max_lines=3),
+            self._btn("🛡 Сообщить Агенту", self._toggle_watchdog, tone="gold",
+                      height=38, expand=True, text_size=12),
+        ], spacing=8), pad=14))
 
         rune_picker = []
         for r in PROFILE_RUNES:
